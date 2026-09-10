@@ -59,3 +59,6 @@ modules.order
 Module.symvers
 Mkfile.old
 dkms.conf
+
+# Notas y docs de referencia locales (todavía no se comparten con el grupo)
+docs/
