@@ -177,7 +177,7 @@ char* pedir_instruccion_a_placa(uint32_t jid, uint32_t pc)
 
     int operacion = recibir_operacion(socket_placa);
 
-    if (operacion == INSTRUCCION) {
+    if (operacion == OK) {
         char* instruccion = recibir_instruccion(socket_placa);
         if (instruccion == NULL) marcar_placa_desconectada();
         return instruccion;
@@ -188,10 +188,7 @@ char* pedir_instruccion_a_placa(uint32_t jid, uint32_t pc)
         return NULL;
     }
 
-    // La Placa no tiene esa instrucción
-    t_buffer* payload = recibir_payload(socket_placa);
-    if (payload == NULL) marcar_placa_desconectada();
-    buffer_destroy(payload);
+    // ERROR: la Placa no tiene esa instrucción (responde sin payload)
     log_error(logger, "JID: %u - La Placa no devolvió la instrucción del PC %u (op_code %d)", jid, pc, operacion);
     return NULL;
 }

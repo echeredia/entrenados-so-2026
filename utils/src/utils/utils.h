@@ -79,10 +79,17 @@ typedef enum {
     // Al final para no renumerar los anteriores. Payloads en utilsCore.h.
     DISPATCH,             // Planificador → Core: [JID][contexto]
     INTERRUPCION,         // Planificador → Core: [JID][motivo]
-    DEVOLUCION_CONTEXTO,  // Core → Planificador: [JID][contexto][motivo]
-    PEDIR_INSTRUCCION,    // Core → Placa: [JID][PC]
-    INSTRUCCION           // Placa → Core: [instrucción (string)]
+    DEVOLUCION_CONTEXTO   // Core → Planificador: [JID][contexto][motivo]
 } op_code;
+
+// Operaciones que atiende la Placa. Estaban en placa/src/utils_placa.h; están
+// acá para que también las usen el Core y el Planificador.
+//   PLACA_OP_CREAR_JOB           [JID][archivo] → OK / ERROR (sin payload)
+//   PLACA_OP_OBTENER_INSTRUCCION [JID][PC]      → OK + [línea] / ERROR (sin payload)
+typedef enum {
+    PLACA_OP_CREAR_JOB = 1000,
+    PLACA_OP_OBTENER_INSTRUCCION
+} placa_op_code;
 
 
 /**

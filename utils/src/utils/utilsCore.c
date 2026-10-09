@@ -161,41 +161,25 @@ int recibir_devolucion_contexto(int socket, uint32_t* jid, t_contexto* contexto,
 }
 
 
-/* ===== CORE ↔ PLACA ===== */
+/* ===== CORE → PLACA ===== */
+// Protocolo de la Placa (placa_op_code en utils.h)
 
 int enviar_pedido_instruccion(int socket, uint32_t jid, uint32_t pc)
 {
-    t_paquete* paquete = crear_paquete(PEDIR_INSTRUCCION);
+    t_paquete* paquete = crear_paquete((op_code) PLACA_OP_OBTENER_INSTRUCCION);
     agregar_uint32_a_paquete(paquete, jid);
     agregar_uint32_a_paquete(paquete, pc);
     return enviar_y_eliminar(paquete, socket);
 }
 
-int recibir_pedido_instruccion(int socket, uint32_t* jid, uint32_t* pc)
-{
-    t_buffer* buffer = recibir_payload_de_tamanio(socket, 2 * sizeof(uint32_t), "PEDIR_INSTRUCCION");
-    if (buffer == NULL) return -1;
-
-    *jid = buffer_read_uint32(buffer);
-    *pc  = buffer_read_uint32(buffer);
-    buffer_destroy(buffer);
-    return 0;
-}
-
-int enviar_instruccion(int socket, char* instruccion)
-{
-    t_paquete* paquete = crear_paquete(INSTRUCCION);
-    agregar_string_a_paquete(paquete, instruccion);
-    return enviar_y_eliminar(paquete, socket);
-}
-
+// Lee la línea que viene en el OK de la Placa
 char* recibir_instruccion(int socket)
 {
     t_buffer* buffer = recibir_payload(socket);
     if (buffer == NULL) return NULL;
 
     if (buffer->size < sizeof(uint32_t)) {
-        if (logger) log_error(logger, "INSTRUCCION mal formada: payload de %u bytes", buffer->size);
+        if (logger) log_error(logger, "Respuesta de la Placa mal formada: payload de %u bytes", buffer->size);
         buffer_destroy(buffer);
         return NULL;
     }

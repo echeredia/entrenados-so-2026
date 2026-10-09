@@ -60,13 +60,10 @@ int recibir_interrupcion(int socket, uint32_t* jid, t_motivo_devolucion* motivo)
 int enviar_devolucion_contexto(int socket, uint32_t jid, t_contexto* contexto, t_motivo_devolucion motivo);
 int recibir_devolucion_contexto(int socket, uint32_t* jid, t_contexto* contexto, t_motivo_devolucion* motivo);
 
-// Core → Placa (responde INSTRUCCION, o ERROR si no hay instrucción en ese PC)
-int enviar_pedido_instruccion(int socket, uint32_t jid, uint32_t pc);
-int recibir_pedido_instruccion(int socket, uint32_t* jid, uint32_t* pc);
-
-// Placa → Core
-int   enviar_instruccion(int socket, char* instruccion);
-char* recibir_instruccion(int socket);   // NULL si se cortó la conexión
+// Core → Placa: PLACA_OP_OBTENER_INSTRUCCION [JID][PC]. La Placa responde
+// OK + [línea], o ERROR sin payload si no hay instrucción en ese PC.
+int   enviar_pedido_instruccion(int socket, uint32_t jid, uint32_t pc);
+char* recibir_instruccion(int socket);   // Lee el payload del OK. NULL si se cortó la conexión
 
 // Buffer vacío si el paquete no traía datos, NULL si se cortó la conexión
 t_buffer* recibir_payload(int socket);

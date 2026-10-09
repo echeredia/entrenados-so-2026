@@ -3,11 +3,7 @@
 
 #include <utils/utils.h>
 
-
-typedef enum {
-    PLACA_OP_CREAR_JOB = 1000,
-    PLACA_OP_OBTENER_INSTRUCCION
-} placa_op_code;
+// placa_op_code está en utils/utils.h (lo usan también el Core y el Planificador)
 
 typedef struct {
     uint32_t jid;
