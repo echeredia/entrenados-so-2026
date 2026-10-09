@@ -3,34 +3,6 @@
 
 #include <utils/utils.h>
 
-// =============================================================================
-// MÓDULO PLACA — SUBSET CHECKPOINT 2 ("Planificación y Ejecución Básica")
-// =============================================================================
-//
-// Esta carpeta es un recorte deliberado de placa/: solo lo que ese módulo
-// necesita aportar para que Core y Planificador puedan demostrar el ciclo de
-// instrucción y el cambio de contexto (FIFO/RR) sin memoria de datos ni MMU
-// todavía. Concretamente cubre:
-//
-//   - Handshake (vía utils/utils.h, sin cambios).
-//   - Memoria de instrucciones: registro de Jobs y lectura de su .pseudo
-//     línea a línea (jobs_*, acá abajo).
-//   - Las 2 operaciones de protocolo del Checkpoint 2 (ver utils_placa.h):
-//     Creación de Job y Obtener instrucción.
-//
-// Deliberadamente NO incluye (queda para el Checkpoint 3, cuando se integre
-// memoria de usuario paginada): config de TAM_MEMORIA/TAM_PAGINA/
-// RETARDO_MEMORIA/ALGORITMO_REEMPLAZO/PATH_OFFLOAD/TAM_OFFLOAD/
-// RETARDO_OFFLOAD, memoria.c, offload.c, reemplazo.c, consola.c (INFO/TLS
-// dependen de esas estructuras) ni PLACA_OP_FINALIZAR_JOB/DESLOCKEAR (atadas
-// a marcos/lockeo, que no existen todavía en este recorte).
-//
-// Ver la carpeta placa/ (implementación completa, checkpoints 2 y 3) y
-// desarrollo_placa.md (sección 7.1) para el detalle de qué se dejó afuera y
-// por qué.
-//
-// =============================================================================
-
 typedef struct {
     char*        puerto_escucha;
     t_log_level  log_level;
