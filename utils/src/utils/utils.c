@@ -293,6 +293,14 @@ void agregar_uint32_a_paquete(t_paquete* paquete, uint32_t valor)
     paquete->buffer->size += sizeof(uint32_t);
 }
 
+void agregar_contexto_a_paquete(t_paquete* paquete, t_contexto_ejecucion* contexto)
+{
+    paquete->buffer->stream = realloc(paquete->buffer->stream,
+                                      paquete->buffer->size + sizeof(t_contexto_ejecucion));
+    memcpy(paquete->buffer->stream + paquete->buffer->size, contexto, sizeof(t_contexto_ejecucion));
+    paquete->buffer->size += sizeof(t_contexto_ejecucion);
+}
+
 void agregar_string_a_paquete(t_paquete* paquete, char* str)
 {
     uint32_t len = (str ? strlen(str) : 0) + 1;
@@ -395,6 +403,14 @@ char* buffer_read_string(t_buffer* buf)
     memcpy(s, buf->stream + buf->offset, len);
     buf->offset += len;
     return s;
+}
+
+t_contexto_ejecucion buffer_read_contexto(t_buffer* buf)
+{
+    t_contexto_ejecucion contexto;
+    memcpy(&contexto, buf->stream + buf->offset, sizeof(t_contexto_ejecucion));
+    buf->offset += sizeof(t_contexto_ejecucion);
+    return contexto;
 }
 
 void* buffer_read(t_buffer* buf, uint32_t size)
