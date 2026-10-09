@@ -73,7 +73,15 @@ typedef enum {
 
     // -------------------- Generales --------------------
     OK,
-    ERROR
+    ERROR,
+
+    // -------------------- Core (checkpoint 2) --------------------
+    // Al final para no renumerar los anteriores. Payloads en utilsCore.h.
+    DISPATCH,             // Planificador → Core: [JID][contexto]
+    INTERRUPCION,         // Planificador → Core: [JID][motivo]
+    DEVOLUCION_CONTEXTO,  // Core → Planificador: [JID][contexto][motivo]
+    PEDIR_INSTRUCCION,    // Core → Placa: [JID][PC]
+    INSTRUCCION           // Placa → Core: [instrucción (string)]
 } op_code;
 
 
