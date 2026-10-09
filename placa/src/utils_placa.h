@@ -3,26 +3,6 @@
 
 #include <utils/utils.h>
 
-// =============================================================================
-// PROTOCOLO PLACA <-> CORE/PLANIFICADOR — SUBSET CHECKPOINT 2
-// =============================================================================
-//
-// A diferencia de la versión actual de placa/src/protocolo.h (que define las
-// 9 operaciones completas del enunciado y queda local a placa/), este header
-// está pensado para ser incluido también por core/ y planificador/: son las
-// únicas dos operaciones que el Checkpoint 2 necesita, porque ese checkpoint
-// es "aún sin memoria de datos ni MMU" (EntrenadOS.md, Check de Control
-// Obligatorio 2). Las operaciones de memoria de usuario (ASIGNAR_ESPACIO,
-// OBTENER_MARCO, CARGAR_PAGINA, LEER/ESCRIBIR_DATOS, DESLOCKEAR) y el
-// comando FINALIZAR_JOB quedan para cuando se integre memoria.c/offload.c en
-// el Checkpoint 3 — no están acá para no comprometer op_codes que todavía no
-// se van a usar.
-//
-// Los op_codes arrancan en 1000 para no colisionar con el enum `op_code` de
-// utils.h (HANDSHAKE..ERROR, 1..17). Las respuestas sin payload propio
-// reutilizan los códigos genéricos OK/ERROR de utils.h.
-//
-// =============================================================================
 
 typedef enum {
     PLACA_OP_CREAR_JOB = 1000,
