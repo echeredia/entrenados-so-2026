@@ -71,29 +71,25 @@ typedef enum {
     SYSCALL_DELETE_CHECKPOINT,
     SYSCALL_EXIT,
 
-    // -------------------- Planificador → Core --------------------
-    EJECUTAR_JOB,         // Acá tenés un Job: payload = t_contexto_ejecucion (registros)
-    INTERRUPCION,         // Dejá de ejecutar y devolveme el Job ya (fin de quantum en RR)
-
-    // -------------------- Core → Planificador --------------------
-    DEVOLVER_JOB,         // Devuelvo el Job: payload = motivo (uint32) + t_contexto_ejecucion
-
     // -------------------- Generales --------------------
     OK,
-    ERROR
+    ERROR,
+
+    // -------------------- Core (checkpoint 2) --------------------
+    // Al final para no renumerar los anteriores. Payloads en utilsCore.h.
+    DISPATCH,             // Planificador → Core: [JID][contexto]
+    INTERRUPCION,         // Planificador → Core: [JID][motivo]
+    DEVOLUCION_CONTEXTO   // Core → Planificador: [JID][contexto][motivo]
 } op_code;
 
-/**
- * Motivo por el cual el Core devuelve un Job al Planificador (payload de
- * DEVOLVER_JOB). No confundir con las Syscalls bloqueantes (SAVE_CHECKPOINT,
- * etc.), que también liberan el Core pero se identifican con su propio
- * op_code en vez de pasar por DEVOLVER_JOB.
- */
+// Operaciones que atiende la Placa. Estaban en placa/src/utils_placa.h; están
+// acá para que también las usen el Core y el Planificador.
+//   PLACA_OP_CREAR_JOB           [JID][archivo] → OK / ERROR (sin payload)
+//   PLACA_OP_OBTENER_INSTRUCCION [JID][PC]      → OK + [línea] / ERROR (sin payload)
 typedef enum {
-    MOTIVO_INTERRUPCION = 1,  // Check Interrupt: le llegó INTERRUPCION (fin de quantum)
-    MOTIVO_SYSCALL_EXIT,      // El Job ejecutó la instrucción EXIT
-    MOTIVO_PAGE_FAULT         // TODO (checkpoint 3): página no residente en la Placa
-} t_motivo_devolucion;
+    PLACA_OP_CREAR_JOB = 1000,
+    PLACA_OP_OBTENER_INSTRUCCION
+} placa_op_code;
 
 
 /**
@@ -111,27 +107,6 @@ typedef enum {
 
 /** Nombre legible de un t_modulo, para loguear "## Módulo: <NOMBRE>". */
 char* modulo_to_string(t_modulo modulo);
-
-
-// =============================================================================
-// CONTEXTO DE EJECUCIÓN
-// =============================================================================
-//
-// Los registros del Core (ver enunciado, Módulo Core). El Planificador le
-// manda una copia al Core junto con el JID a ejecutar (EJECUTAR_JOB), y el
-// Core la devuelve actualizada al liberar el Job (DEVOLVER_JOB).
-//
-// Es un struct "plano" (solo uint32_t, sin punteros), así que viaja como un
-// único bloque de bytes: agregar_contexto_a_paquete()/buffer_read_contexto().
-//
-// =============================================================================
-
-typedef struct {
-    uint32_t pc;                   // Program Counter
-    uint32_t p0, p1, p2, p3, p4, p5; // Direcciones lógicas
-    uint32_t ax, bx, cx, dx;         // Propósito general
-    uint32_t e1, e2, e3;             // Operandos de instrucciones de entrenamiento
-} t_contexto_ejecucion;
 
 
 // =============================================================================
@@ -240,7 +215,6 @@ t_paquete* crear_paquete(op_code codigo_operacion);
 void       agregar_a_paquete(t_paquete* paquete, void* valor, int tamanio);
 void       agregar_string_a_paquete(t_paquete* paquete, char* valor);
 void       agregar_uint32_a_paquete(t_paquete* paquete, uint32_t valor);
-void       agregar_contexto_a_paquete(t_paquete* paquete, t_contexto_ejecucion* contexto);
 int        enviar_paquete(t_paquete* paquete, int socket_cliente);
 void       eliminar_paquete(t_paquete* paquete);
 
@@ -268,7 +242,6 @@ void      buffer_add_string(t_buffer* buf, char* str);
 uint32_t  buffer_read_uint32(t_buffer* buf);
 char*     buffer_read_string(t_buffer* buf);
 void*     buffer_read(t_buffer* buf, uint32_t size);
-t_contexto_ejecucion buffer_read_contexto(t_buffer* buf);
 void      buffer_destroy(t_buffer* buf);
 void      buffer_destroy_keep_stream(t_buffer* buf);
 

@@ -1,8 +1,19 @@
-#include <utils/utils.h>
+#include <utils/utilsCore.h>
 #include "scheduler.h"
 
 static int socket_placa;
 static int socket_storage;
+
+static int registrar_job_en_placa(uint32_t jid, char* nombre_archivo)
+{
+    t_paquete* paquete = crear_paquete((op_code) PLACA_OP_CREAR_JOB);
+    agregar_uint32_a_paquete(paquete, jid);
+    agregar_string_a_paquete(paquete, nombre_archivo);
+    enviar_paquete(paquete, socket_placa);
+    eliminar_paquete(paquete);
+
+    return (recibir_operacion(socket_placa) == OK) ? 0 : -1;
+}
 
 static void atender_syscall_init_job(int socket_cliente, t_buffer* buffer)
 {
@@ -12,10 +23,41 @@ static void atender_syscall_init_job(int socket_cliente, t_buffer* buffer)
     log_info(logger, "## (%u) - Solicitó syscall: INIT_JOB", jid_solicitante);
     scheduler_registrar_syscall(jid_solicitante);
 
-    scheduler_crear_job(nombre_archivo);
+    t_job* nuevo = scheduler_crear_job(nombre_archivo);
+    int rc = registrar_job_en_placa(nuevo->jid, nombre_archivo);
+
+    if (rc == 0) {
+        scheduler_admitir_job(nuevo);
+    } else {
+        log_error(logger, "## (%u) - La Placa rechazó la creación del Job", nuevo->jid);
+    }
 
     free(nombre_archivo);
-    enviar_operacion(socket_cliente, OK);
+    enviar_operacion(socket_cliente, rc == 0 ? OK : ERROR);
+}
+
+static void atender_syscall_exit(int socket_cliente)
+{
+    t_buffer* buffer = recibir_payload(socket_cliente);
+    if (buffer == NULL) return;
+
+    uint32_t jid = buffer_read_uint32(buffer);
+    t_contexto contexto;
+    buffer_read_contexto(buffer, &contexto);
+    buffer_destroy(buffer);
+
+    scheduler_job_exit(jid, contexto);
+}
+
+static void atender_devolucion_contexto(int socket_cliente)
+{
+    uint32_t jid;
+    t_contexto contexto;
+    t_motivo_devolucion motivo;
+
+    if (recibir_devolucion_contexto(socket_cliente, &jid, &contexto, &motivo) != 0) return;
+
+    scheduler_core_interrumpido(jid, contexto, motivo);
 }
 
 static void* atender_core(void* arg)
@@ -44,15 +86,12 @@ static void* atender_core(void* arg)
         t_buffer* buffer;
 
         switch (operacion) {
-            case DEVOLVER_JOB:
-                stream = recibir_buffer(&size, socket_cliente);
-                buffer = buffer_wrap(stream, (uint32_t) size);
-                uint32_t jid = buffer_read_uint32(buffer);
-                t_motivo_devolucion motivo = (t_motivo_devolucion) buffer_read_uint32(buffer);
-                t_contexto_ejecucion contexto = buffer_read_contexto(buffer);
-                buffer_destroy(buffer);
+            case DEVOLUCION_CONTEXTO:
+                atender_devolucion_contexto(socket_cliente);
+                break;
 
-                scheduler_core_devolvio_job(jid, motivo, contexto);
+            case SYSCALL_EXIT:
+                atender_syscall_exit(socket_cliente);
                 break;
 
             case SYSCALL_INIT_JOB:
@@ -63,7 +102,6 @@ static void* atender_core(void* arg)
                 break;
 
             case MENSAJE: {
-                // Compatibilidad con el paquete de prueba del checkpoint 1.
                 stream = recibir_buffer(&size, socket_cliente);
                 buffer = buffer_wrap(stream, (uint32_t) size);
                 char* mensaje = buffer_read_string(buffer);
@@ -125,7 +163,6 @@ int main(int argc, char* argv[])
 
     scheduler_init(algoritmo, quantum, grado_multiprogramacion);
 
-    // Al iniciar, el Planificador se conecta con la Placa y con el Storage.
     socket_placa = conectar_con_reintentos(ip_placa, puerto_placa, "Placa", 10, 1);
     if (socket_placa < 0) {
         log_error(logger, "No se pudo conectar con la Placa");
@@ -152,7 +189,6 @@ int main(int argc, char* argv[])
     }
     log_info(logger, "## Conectado a Storage exitosamente");
 
-    // Una vez conectado a Placa y Storage, crea el servidor multihilo para los Cores.
     int socket_servidor = iniciar_servidor(puerto_escucha);
     if (socket_servidor < 0) {
         log_error(logger, "No se pudo iniciar el servidor para los Cores en el puerto %s", puerto_escucha);
@@ -162,8 +198,13 @@ int main(int argc, char* argv[])
 
     log_info(logger, "Servidor de Planificador listo - escuchando Cores en el puerto %s", puerto_escucha);
 
-    // El Job Inicial es el JID 0, a partir del cual se crean los demás (vía INIT_JOB).
-    scheduler_crear_job_inicial(argv[2]);
+    t_job* job_inicial = scheduler_crear_job_inicial(argv[2]);
+    if (registrar_job_en_placa(job_inicial->jid, argv[2]) != 0) {
+        log_error(logger, "La Placa rechazó la creación del Job Inicial");
+        config_destroy(config);
+        return 1;
+    }
+    scheduler_admitir_job(job_inicial);
 
     while (1) {
         int socket_cliente = esperar_cliente(socket_servidor);

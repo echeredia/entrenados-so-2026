@@ -18,7 +18,7 @@ t_job* job_create(uint32_t jid, char* path_pseudocodigo)
     job->jid = jid;
     job->path_pseudocodigo = strdup(path_pseudocodigo);
     job->estado = ESTADO_NEW;
-    memset(&job->contexto, 0, sizeof(t_contexto_ejecucion));
+    contexto_inicializar(&job->contexto);
     job->socket_core_actual = -1;
 
     clock_gettime(CLOCK_MONOTONIC, &job->t_creado);
