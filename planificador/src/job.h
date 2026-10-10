@@ -1,0 +1,40 @@
+#ifndef JOB_H_
+#define JOB_H_
+
+#include <utils/utilsCore.h>
+#include <time.h>
+
+typedef enum {
+    ESTADO_NEW,
+    ESTADO_READY,
+    ESTADO_EXEC,
+    ESTADO_BLOCKED,
+    ESTADO_EXIT
+} t_estado_job;
+
+typedef struct {
+    uint32_t jid;
+    char* path_pseudocodigo;
+    t_estado_job estado;
+    t_contexto contexto;
+
+    int socket_core_actual;
+
+    struct timespec t_creado;
+    struct timespec t_entro_estado;
+    double ms_acumulado_new;
+    double ms_acumulado_ready;
+    uint32_t memoria_maxima;
+    int cant_syscalls;
+    int cant_page_faults;
+    int cant_ready_a_exec;
+} t_job;
+
+char* estado_to_string(t_estado_job estado);
+
+t_job* job_create(uint32_t jid, char* path_pseudocodigo);
+void   job_destroy(t_job* job);
+void   job_cambiar_estado(t_job* job, t_estado_job nuevo_estado);
+void   job_loguear_fin(t_job* job, char* motivo);
+
+#endif /* JOB_H_ */
