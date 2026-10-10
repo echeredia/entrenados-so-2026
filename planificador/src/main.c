@@ -33,7 +33,10 @@ static void atender_syscall_init_job(int socket_cliente, t_buffer* buffer)
     }
 
     free(nombre_archivo);
-    enviar_operacion(socket_cliente, rc == 0 ? OK : ERROR);
+
+    t_paquete* respuesta = crear_paquete(rc == 0 ? OK : ERROR);
+    enviar_paquete(respuesta, socket_cliente);
+    eliminar_paquete(respuesta);
 }
 
 static void atender_syscall_exit(int socket_cliente)
