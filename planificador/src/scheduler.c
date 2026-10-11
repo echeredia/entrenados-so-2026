@@ -54,12 +54,14 @@ static void* quantum_timer(void* arg_)
     return NULL;
 }
 
-static void despachar(t_job* job, int socket_core)
+static int despachar(t_job* job, int socket_core)
 {
+    if (enviar_dispatch(socket_core, job->jid, &job->contexto) != 0) {
+        return -1;
+    }
+
     job->socket_core_actual = socket_core;
     job_cambiar_estado(job, ESTADO_EXEC);
-
-    enviar_dispatch(socket_core, job->jid, &job->contexto);
 
     if (algoritmo_cp == ALGORITMO_RR) {
         t_timer_arg* arg = malloc(sizeof(t_timer_arg));
@@ -70,6 +72,7 @@ static void despachar(t_job* job, int socket_core)
         pthread_create(&hilo_timer, NULL, quantum_timer, arg);
         pthread_detach(hilo_timer);
     }
+    return 0;
 }
 
 static void planificar_largo_plazo(void)
@@ -86,7 +89,10 @@ static void planificar_corto_plazo(void)
     while (!queue_is_empty(cores_libres) && !queue_is_empty(cola_ready)) {
         int socket_core = (int)(intptr_t) queue_pop(cores_libres);
         t_job* job = queue_pop(cola_ready);
-        despachar(job, socket_core);
+        if (despachar(job, socket_core) != 0) {
+            log_warning(logger, "Core desconectado antes de recibir el Job - se reintenta con otro Core");
+            queue_push(cola_ready, job);
+        }
     }
 }
 
