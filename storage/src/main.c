@@ -1,4 +1,9 @@
-#include <utils/utils.h>
+#include "configuracion.h"
+#include "filesystem.h"
+#include "consola.h"
+
+
+/* ===== ATENCIÓN DE CLIENTES ===== */
 
 static void* atender_cliente(void* arg)
 {
@@ -42,6 +47,9 @@ static void* atender_cliente(void* arg)
     return NULL;
 }
 
+
+/* ===== MAIN ===== */
+
 int main(int argc, char* argv[])
 {
     if (argc < 2) {
@@ -51,23 +59,38 @@ int main(int argc, char* argv[])
 
     logger = log_create("storage.log", "STORAGE", true, LOG_LEVEL_INFO);
 
-    t_config* config = config_create(argv[1]);
+    t_config_storage* config = config_storage_cargar(argv[1]);
     if (config == NULL) {
-        log_error(logger, "No se pudo abrir el archivo de configuración: %s", argv[1]);
+        log_destroy(logger);
+        return 1;
+    }
+    logger->detail = config->log_level;
+
+    /* FILESYSTEM */
+    if (!fs_iniciar(config)) {
+        config_storage_destruir(config);
+        log_destroy(logger);
         return 1;
     }
 
-    char* puerto = config_get_string_value(config, "PUERTO_ESCUCHA");
-
-    int socket_servidor = iniciar_servidor(puerto);
+    /* SERVIDOR */
+    int socket_servidor = iniciar_servidor(config->puerto_escucha);
     if (socket_servidor < 0) {
-        log_error(logger, "No se pudo iniciar el servidor de Storage en el puerto %s", puerto);
-        config_destroy(config);
+        log_error(logger, "No se pudo iniciar el servidor de Storage en el puerto %s", config->puerto_escucha);
+        fs_destruir();
+        config_storage_destruir(config);
+        log_destroy(logger);
         return 1;
     }
 
-    log_info(logger, "Servidor de Storage listo - escuchando en el puerto %s", puerto);
+    log_info(logger, "Servidor de Storage listo - escuchando en el puerto %s", config->puerto_escucha);
 
+    /* CONSOLA */
+    pthread_t hilo_consola;
+    pthread_create(&hilo_consola, NULL, consola_ejecutar, NULL);
+    pthread_detach(hilo_consola);
+
+    /* CLIENTES */
     while (1) {
         int socket_cliente = esperar_cliente(socket_servidor);
         if (socket_cliente < 0) continue;
@@ -81,7 +104,8 @@ int main(int argc, char* argv[])
     }
 
     cerrar_servidor(socket_servidor);
-    config_destroy(config);
+    fs_destruir();
+    config_storage_destruir(config);
     log_destroy(logger);
     return 0;
 }
