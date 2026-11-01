@@ -79,16 +79,39 @@ typedef enum {
     // Al final para no renumerar los anteriores. Payloads en utilsCore.h.
     DISPATCH,             // Planificador → Core: [JID][contexto]
     INTERRUPCION,         // Planificador → Core: [JID][motivo]
-    DEVOLUCION_CONTEXTO   // Core → Planificador: [JID][contexto][motivo]
+    DEVOLUCION_CONTEXTO,  // Core → Planificador: [JID][contexto][motivo]
+
+    // -------------------- Core (checkpoint 3) --------------------
+    PAGE_FAULT            // Core → Planificador: [JID][contexto][página]. El PC queda en la instrucción que falló
 } op_code;
 
-// Operaciones que atiende la Placa. Estaban en placa/src/utils_placa.h; están
-// acá para que también las usen el Core y el Planificador.
-//   PLACA_OP_CREAR_JOB           [JID][archivo] → OK / ERROR (sin payload)
-//   PLACA_OP_OBTENER_INSTRUCCION [JID][PC]      → OK + [línea] / ERROR (sin payload)
+// Operaciones que atiende la Placa (numeración de placa/src/utils_placa.h).
+// Toda respuesta es un paquete: OK con los datos indicados, o ERROR sin payload.
+// [datos] = [tamaño][bytes]
+//   PLACA_OP_CREAR_JOB           [JID][archivo]                  → OK
+//   PLACA_OP_OBTENER_INSTRUCCION [JID][PC]                       → OK + [línea]
+//   PLACA_OP_ASIGNAR_ESPACIO     [JID][tamaño]                   → OK + [dirección lógica]
+//   PLACA_OP_LIBERAR_ESPACIO     [JID][dirección lógica]         → OK
+//   PLACA_OP_OBTENER_MARCO       [JID][página]                   → OK + [marco] / PLACA_OP_PAGE_FAULT
+//   PLACA_OP_CARGAR_PAGINA       [JID][página]                   → OK
+//   PLACA_OP_LEER_DATOS          [JID][dirección física][tamaño] → OK + [datos]
+//   PLACA_OP_ESCRIBIR_DATOS      [JID][dirección física][datos]  → OK
+//   PLACA_OP_DESLOCKEAR          [JID]                           → OK
+//   PLACA_OP_FINALIZAR_JOB       [JID]                           → OK
+//   PLACA_OP_TAM_PAGINA          [JID]                           → OK + [tamaño de página]
 typedef enum {
     PLACA_OP_CREAR_JOB = 1000,
-    PLACA_OP_OBTENER_INSTRUCCION
+    PLACA_OP_OBTENER_INSTRUCCION,
+    PLACA_OP_ASIGNAR_ESPACIO,
+    PLACA_OP_LIBERAR_ESPACIO,
+    PLACA_OP_OBTENER_MARCO,
+    PLACA_OP_CARGAR_PAGINA,
+    PLACA_OP_LEER_DATOS,
+    PLACA_OP_ESCRIBIR_DATOS,
+    PLACA_OP_DESLOCKEAR,
+    PLACA_OP_FINALIZAR_JOB,
+    PLACA_OP_PAGE_FAULT,          // Respuesta a OBTENER_MARCO: la página no está en memoria
+    PLACA_OP_TAM_PAGINA
 } placa_op_code;
 
 

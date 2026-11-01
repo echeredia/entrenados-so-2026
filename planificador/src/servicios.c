@@ -100,15 +100,7 @@ static t_pedido* pedido_crear(t_tipo_servicio servicio, t_job* job, t_buffer* pa
     pedido->job = job;
     pedido->archivo = servicio == SERVICIO_LOADER ? buffer_read_string(payload) : NULL;
     pedido->tamanio = buffer_read_uint32(payload);
-    pedido->direcciones = list_create();
-
-    uint32_t cantidad = buffer_read_uint32(payload);
-    for (uint32_t i = 0; i < cantidad; i++) {
-        t_direccion_fisica* direccion = malloc(sizeof(t_direccion_fisica));
-        direccion->direccion = buffer_read_uint32(payload);
-        direccion->tamanio = buffer_read_uint32(payload);
-        list_add(pedido->direcciones, direccion);
-    }
+    pedido->direcciones = buffer_read_direcciones(payload);
     return pedido;
 }
 

@@ -92,7 +92,7 @@ void* memoria_leer(uint32_t jid, t_list* direcciones, uint32_t tamanio)
         log_info(logger, "## (%u) - Lectura - Dirección Física: %u - Tamaño: %u",
                  jid, direccion->direccion, direccion->tamanio);
 
-        t_paquete* pedido = crear_pedido(PLACA_OP_LEER, jid);
+        t_paquete* pedido = crear_pedido(PLACA_OP_LEER_DATOS, jid);
         agregar_uint32_a_paquete(pedido, direccion->direccion);
         agregar_uint32_a_paquete(pedido, direccion->tamanio);
 
@@ -120,7 +120,7 @@ bool memoria_escribir(uint32_t jid, t_list* direcciones, void* datos)
         log_info(logger, "## (%u) - Escritura - Dirección Física: %u - Tamaño: %u",
                  jid, direccion->direccion, direccion->tamanio);
 
-        t_paquete* pedido = crear_pedido(PLACA_OP_ESCRIBIR, jid);
+        t_paquete* pedido = crear_pedido(PLACA_OP_ESCRIBIR_DATOS, jid);
         agregar_uint32_a_paquete(pedido, direccion->direccion);
         agregar_a_paquete(pedido, datos + desplazamiento, direccion->tamanio);
         if (!enviar_pedido(pedido, NULL)) return false;

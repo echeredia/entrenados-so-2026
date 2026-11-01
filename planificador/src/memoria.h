@@ -1,7 +1,7 @@
 #ifndef MEMORIA_H_
 #define MEMORIA_H_
 
-#include "protocolo.h"
+#include <utils/utilsCore.h>
 
 void  memoria_iniciar(int socket_placa);
 

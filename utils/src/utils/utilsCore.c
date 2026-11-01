@@ -57,6 +57,33 @@ void buffer_read_contexto(t_buffer* buffer, t_contexto* contexto)
 }
 
 
+/* ===== DIRECCIONES FÍSICAS ===== */
+
+void agregar_direcciones_a_paquete(t_paquete* paquete, t_list* direcciones)
+{
+    agregar_uint32_a_paquete(paquete, (uint32_t) list_size(direcciones));
+    for (int i = 0; i < list_size(direcciones); i++) {
+        t_direccion_fisica* df = list_get(direcciones, i);
+        agregar_uint32_a_paquete(paquete, df->direccion);
+        agregar_uint32_a_paquete(paquete, df->tamanio);
+    }
+}
+
+t_list* buffer_read_direcciones(t_buffer* buffer)
+{
+    // Mismo orden que agregar_direcciones_a_paquete()
+    t_list* direcciones = list_create();
+    uint32_t cantidad = buffer_read_uint32(buffer);
+    for (uint32_t i = 0; i < cantidad; i++) {
+        t_direccion_fisica* df = malloc(sizeof(t_direccion_fisica));
+        df->direccion = buffer_read_uint32(buffer);
+        df->tamanio   = buffer_read_uint32(buffer);
+        list_add(direcciones, df);
+    }
+    return direcciones;
+}
+
+
 /* ===== RECEPCIÓN DE PAYLOADS ===== */
 
 t_buffer* recibir_payload(int socket)
