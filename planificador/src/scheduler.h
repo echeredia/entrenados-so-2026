@@ -1,7 +1,6 @@
 #ifndef SCHEDULER_H_
 #define SCHEDULER_H_
 
-#include <utils/utilsCore.h>
 #include "job.h"
 
 typedef enum {
@@ -9,16 +8,31 @@ typedef enum {
     ALGORITMO_RR
 } t_algoritmo_corto_plazo;
 
-void scheduler_init(t_algoritmo_corto_plazo algoritmo, int quantum_ms, int grado_multiprogramacion);
+void   scheduler_init(t_algoritmo_corto_plazo algoritmo, int quantum_ms, int grado_multiprogramacion);
+void   scheduler_crear_job(char* path_pseudocodigo);
 
-t_job* scheduler_crear_job_inicial(char* path_pseudocodigo);
-t_job* scheduler_crear_job(char* path_pseudocodigo);
-void   scheduler_admitir_job(t_job* job);
-void   scheduler_registrar_syscall(uint32_t jid_solicitante);
+/* ===== CORES ===== */
 
-void scheduler_core_conectado(int socket_core);
-void scheduler_core_interrumpido(uint32_t jid, t_contexto contexto, t_motivo_devolucion motivo);
-void scheduler_job_exit(uint32_t jid, t_contexto contexto);
-void scheduler_core_desconectado(int socket_core);
+void   scheduler_core_conectado(int socket_core);
+void   scheduler_core_desconectado(int socket_core);
+void   scheduler_responder_core(int socket_core, t_paquete* respuesta);
+
+/* ===== ESTADÍSTICAS ===== */
+
+void   scheduler_registrar_syscall(uint32_t jid, char* syscall);
+void   scheduler_registrar_asignacion(uint32_t jid, uint32_t direccion, uint32_t tamanio);
+void   scheduler_registrar_liberacion(uint32_t jid, uint32_t direccion);
+
+/* ===== EL JOB DEJA EL CORE ===== */
+
+void   scheduler_desalojar(int socket_core, uint32_t jid, t_contexto* contexto);
+t_job* scheduler_bloquear(int socket_core, uint32_t jid, t_contexto* contexto);
+void   scheduler_page_fault(int socket_core, uint32_t jid, t_contexto* contexto, uint32_t pagina);
+void   scheduler_finalizar(int socket_core, uint32_t jid, t_contexto* contexto, char* motivo);
+
+/* ===== FIN DE UN BLOQUEO ===== */
+
+void   scheduler_desbloquear(t_job* job);
+void   scheduler_finalizar_bloqueado(t_job* job, char* motivo);
 
 #endif /* SCHEDULER_H_ */

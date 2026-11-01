@@ -1,5 +1,7 @@
 #include "job.h"
 
+/* ===== ESTADOS ===== */
+
 char* estado_to_string(t_estado_job estado)
 {
     switch (estado) {
@@ -11,6 +13,8 @@ char* estado_to_string(t_estado_job estado)
         default:             return "DESCONOCIDO";
     }
 }
+
+/* ===== CREACIÓN Y DESTRUCCIÓN ===== */
 
 t_job* job_create(uint32_t jid, char* path_pseudocodigo)
 {
@@ -25,7 +29,9 @@ t_job* job_create(uint32_t jid, char* path_pseudocodigo)
     job->t_entro_estado = job->t_creado;
     job->ms_acumulado_new = 0;
     job->ms_acumulado_ready = 0;
+    job->memoria_actual = 0;
     job->memoria_maxima = 0;
+    job->asignaciones = dictionary_create();
     job->cant_syscalls = 0;
     job->cant_page_faults = 0;
     job->cant_ready_a_exec = 0;
@@ -38,9 +44,12 @@ t_job* job_create(uint32_t jid, char* path_pseudocodigo)
 void job_destroy(t_job* job)
 {
     if (job == NULL) return;
+    dictionary_destroy_and_destroy_elements(job->asignaciones, free);
     free(job->path_pseudocodigo);
     free(job);
 }
+
+/* ===== CAMBIO DE ESTADO ===== */
 
 static double ms_desde(struct timespec* desde)
 {
@@ -66,6 +75,33 @@ void job_cambiar_estado(t_job* job, t_estado_job nuevo_estado)
              job->jid, estado_to_string(anterior), estado_to_string(nuevo_estado));
 }
 
+/* ===== MEMORIA DINÁMICA ===== */
+
+void job_registrar_asignacion(t_job* job, uint32_t direccion, uint32_t tamanio)
+{
+    char* clave = string_from_format("%u", direccion);
+    uint32_t* tamanio_asignado = malloc(sizeof(uint32_t));
+    *tamanio_asignado = tamanio;
+    dictionary_put(job->asignaciones, clave, tamanio_asignado);
+    free(clave);
+
+    job->memoria_actual += tamanio;
+    if (job->memoria_actual > job->memoria_maxima) job->memoria_maxima = job->memoria_actual;
+}
+
+void job_registrar_liberacion(t_job* job, uint32_t direccion)
+{
+    char* clave = string_from_format("%u", direccion);
+    uint32_t* tamanio_asignado = dictionary_remove(job->asignaciones, clave);
+    free(clave);
+
+    if (tamanio_asignado == NULL) return;
+    job->memoria_actual -= *tamanio_asignado;
+    free(tamanio_asignado);
+}
+
+/* ===== FIN DEL JOB ===== */
+
 void job_loguear_fin(t_job* job, char* motivo)
 {
     double ms_total = ms_desde(&job->t_creado);
@@ -73,7 +109,7 @@ void job_loguear_fin(t_job* job, char* motivo)
     log_info(logger,
         "## (%u) finalizó su ejecución con motivo de %s. Estadísticas: "
         "tiempo total=%.0fms, tiempo en NEW=%.0fms, tiempo en READY=%.0fms, "
-        "memoria máxima=%u, syscalls=%d, page faults=%d, READY->EXEC=%d",
+        "memoria máxima=%u bytes, syscalls=%d, page faults=%d, READY->EXEC=%d",
         job->jid, motivo, ms_total, job->ms_acumulado_new, job->ms_acumulado_ready,
         job->memoria_maxima, job->cant_syscalls, job->cant_page_faults, job->cant_ready_a_exec);
 }

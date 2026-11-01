@@ -1,213 +1,274 @@
-#include <utils/utilsCore.h>
 #include "scheduler.h"
+#include "memoria.h"
+#include "servicios.h"
 
-static int socket_placa;
-static int socket_storage;
+#define REINTENTOS_CONEXION       10
+#define SEGUNDOS_ENTRE_REINTENTOS 1
 
-static int registrar_job_en_placa(uint32_t jid, char* nombre_archivo)
+static char* CLAVES_CONFIG[] = {
+    "PUERTO_ESCUCHA", "IP_PLACA", "PUERTO_PLACA", "IP_STORAGE", "PUERTO_STORAGE", "LOG_LEVEL",
+    "ALGORITMO_PLANIFICACION", "RR_QUANTUM", "GRADO_MULTIPROGRAMACION",
+    "PATH_DATOS", "RETARDO_LOADER", "PATH_REPORTES", NULL
+};
+
+/* ===== RESPUESTAS AL CORE ===== */
+
+static void responder(int socket_core, op_code resultado)
 {
-    t_paquete* paquete = crear_paquete((op_code) PLACA_OP_CREAR_JOB);
-    agregar_uint32_a_paquete(paquete, jid);
-    agregar_string_a_paquete(paquete, nombre_archivo);
-    enviar_paquete(paquete, socket_placa);
-    eliminar_paquete(paquete);
-
-    return (recibir_operacion(socket_placa) == OK) ? 0 : -1;
+    scheduler_responder_core(socket_core, crear_paquete(resultado));
 }
 
-static void atender_syscall_init_job(int socket_cliente, t_buffer* buffer)
+/* ===== PAQUETE DE PRUEBA (CHECKPOINT 1) ===== */
+
+static void atender_mensaje(int socket_core, t_buffer* payload)
 {
-    uint32_t jid_solicitante = buffer_read_uint32(buffer);
-    char* nombre_archivo = buffer_read_string(buffer);
+    char* mensaje = buffer_read_string(payload);
+    log_info(logger, "Paquete de prueba recibido: %s", mensaje);
+    free(mensaje);
 
-    log_info(logger, "## (%u) - Solicitó syscall: INIT_JOB", jid_solicitante);
-    scheduler_registrar_syscall(jid_solicitante);
+    t_paquete* respuesta = crear_paquete(MENSAJE);
+    agregar_string_a_paquete(respuesta, "OK - paquete recibido por Planificador");
+    scheduler_responder_core(socket_core, respuesta);
+}
 
-    t_job* nuevo = scheduler_crear_job(nombre_archivo);
-    int rc = registrar_job_en_placa(nuevo->jid, nombre_archivo);
+/* ===== SYSCALLS QUE NO BLOQUEAN ===== */
 
-    if (rc == 0) {
-        scheduler_admitir_job(nuevo);
-    } else {
-        log_error(logger, "## (%u) - La Placa rechazó la creación del Job", nuevo->jid);
+static void atender_init_job(int socket_core, t_buffer* payload)
+{
+    uint32_t jid = buffer_read_uint32(payload);
+    char* archivo = buffer_read_string(payload);
+    scheduler_registrar_syscall(jid, "INIT_JOB");
+
+    scheduler_crear_job(archivo);
+    free(archivo);
+    responder(socket_core, OK);
+}
+
+static void atender_alloc(int socket_core, t_buffer* payload)
+{
+    uint32_t jid = buffer_read_uint32(payload);
+    uint32_t tamanio = buffer_read_uint32(payload);
+    scheduler_registrar_syscall(jid, "ALLOC");
+
+    uint32_t direccion;
+    if (!memoria_asignar(jid, tamanio, &direccion)) {
+        responder(socket_core, ERROR);
+        scheduler_finalizar(socket_core, jid, NULL, "OUT_OF_MEMORY");
+        return;
     }
+    scheduler_registrar_asignacion(jid, direccion, tamanio);
 
-    free(nombre_archivo);
-
-    t_paquete* respuesta = crear_paquete(rc == 0 ? OK : ERROR);
-    enviar_paquete(respuesta, socket_cliente);
-    eliminar_paquete(respuesta);
+    t_paquete* respuesta = crear_paquete(OK);
+    agregar_uint32_a_paquete(respuesta, direccion);
+    scheduler_responder_core(socket_core, respuesta);
 }
 
-static void atender_syscall_exit(int socket_cliente)
+static void atender_free(int socket_core, t_buffer* payload)
 {
-    t_buffer* buffer = recibir_payload(socket_cliente);
-    if (buffer == NULL) return;
+    uint32_t jid = buffer_read_uint32(payload);
+    uint32_t direccion = buffer_read_uint32(payload);
+    scheduler_registrar_syscall(jid, "FREE");
 
-    uint32_t jid = buffer_read_uint32(buffer);
-    t_contexto contexto;
-    buffer_read_contexto(buffer, &contexto);
-    buffer_destroy(buffer);
-
-    scheduler_job_exit(jid, contexto);
+    if (!memoria_liberar(jid, direccion)) {
+        responder(socket_core, ERROR);
+        scheduler_finalizar(socket_core, jid, NULL, "ERROR");
+        return;
+    }
+    scheduler_registrar_liberacion(jid, direccion);
+    responder(socket_core, OK);
 }
 
-static void atender_devolucion_contexto(int socket_cliente)
+/* ===== EL JOB DEJA EL CORE ===== */
+
+static uint32_t leer_devolucion(t_buffer* payload, t_contexto* contexto)
 {
-    uint32_t jid;
+    uint32_t jid = buffer_read_uint32(payload);
+    buffer_read_contexto(payload, contexto);
+    return jid;
+}
+
+static void atender_devolucion_contexto(int socket_core, t_buffer* payload)
+{
     t_contexto contexto;
-    t_motivo_devolucion motivo;
+    uint32_t jid = leer_devolucion(payload, &contexto);
+    t_motivo_devolucion motivo = buffer_read_uint32(payload);
 
-    if (recibir_devolucion_contexto(socket_cliente, &jid, &contexto, &motivo) != 0) return;
+    if (motivo == MOTIVO_FIN_DE_QUANTUM) scheduler_desalojar(socket_core, jid, &contexto);
+    else scheduler_finalizar(socket_core, jid, &contexto, "ERROR");
+}
 
-    scheduler_core_interrumpido(jid, contexto, motivo);
+static void atender_page_fault(int socket_core, t_buffer* payload)
+{
+    t_contexto contexto;
+    uint32_t jid = leer_devolucion(payload, &contexto);
+    scheduler_page_fault(socket_core, jid, &contexto, buffer_read_uint32(payload));
+}
+
+static void atender_servicio(int socket_core, t_buffer* payload, char* syscall, t_tipo_servicio servicio)
+{
+    t_contexto contexto;
+    uint32_t jid = leer_devolucion(payload, &contexto);
+    scheduler_registrar_syscall(jid, syscall);
+
+    t_job* job = scheduler_bloquear(socket_core, jid, &contexto);
+    if (job != NULL) servicios_solicitar(servicio, job, payload);
+}
+
+static void atender_checkpoint(int socket_core, t_buffer* payload, char* syscall)
+{
+    t_contexto contexto;
+    uint32_t jid = leer_devolucion(payload, &contexto);
+    scheduler_registrar_syscall(jid, syscall);
+
+    log_warning(logger, "## (%u) - %s necesita al Storage (checkpoint 4)", jid, syscall);
+    scheduler_finalizar(socket_core, jid, &contexto, "CHECKPOINT_NO_DISPONIBLE");
+}
+
+static void atender_exit(int socket_core, t_buffer* payload)
+{
+    t_contexto contexto;
+    uint32_t jid = leer_devolucion(payload, &contexto);
+    scheduler_registrar_syscall(jid, "EXIT");
+    scheduler_finalizar(socket_core, jid, &contexto, "EXIT");
+}
+
+/* ===== ATENCIÓN DE CORES ===== */
+
+static void atender_operacion(int socket_core, int operacion, t_buffer* payload)
+{
+    switch (operacion) {
+        case MENSAJE:                   atender_mensaje(socket_core, payload); break;
+        case SYSCALL_INIT_JOB:          atender_init_job(socket_core, payload); break;
+        case SYSCALL_ALLOC:             atender_alloc(socket_core, payload); break;
+        case SYSCALL_FREE:              atender_free(socket_core, payload); break;
+        case DEVOLUCION_CONTEXTO:       atender_devolucion_contexto(socket_core, payload); break;
+        case PAGE_FAULT:                atender_page_fault(socket_core, payload); break;
+        case SYSCALL_LOAD_BATCH:        atender_servicio(socket_core, payload, "LOAD_BATCH", SERVICIO_LOADER); break;
+        case SYSCALL_LABEL:             atender_servicio(socket_core, payload, "LABEL", SERVICIO_LABELER); break;
+        case SYSCALL_REPORT:            atender_servicio(socket_core, payload, "REPORT", SERVICIO_LOGGER); break;
+        case SYSCALL_SAVE_CHECKPOINT:   atender_checkpoint(socket_core, payload, "SAVE_CHECKPOINT"); break;
+        case SYSCALL_LOAD_CHECKPOINT:   atender_checkpoint(socket_core, payload, "LOAD_CHECKPOINT"); break;
+        case SYSCALL_DELETE_CHECKPOINT: atender_checkpoint(socket_core, payload, "DELETE_CHECKPOINT"); break;
+        case SYSCALL_EXIT:              atender_exit(socket_core, payload); break;
+        default: log_warning(logger, "Operación desconocida recibida de un Core: %d", operacion);
+    }
 }
 
 static void* atender_core(void* arg)
 {
-    int socket_cliente = *(int*) arg;
+    int socket_core = *(int*) arg;
     free(arg);
 
     t_modulo modulo;
     char* identificador = NULL;
-
-    if (recibir_handshake(socket_cliente, &modulo, &identificador) != 0) {
+    if (recibir_handshake(socket_core, &modulo, &identificador) != 0) {
         log_warning(logger, "Handshake inválido - se cierra la conexión");
-        cerrar_conexion(socket_cliente);
+        cerrar_conexion(socket_core);
         return NULL;
     }
-
     log_info(logger, "## Módulo: %s", modulo_to_string(modulo));
     free(identificador);
 
-    scheduler_core_conectado(socket_cliente);
+    scheduler_core_conectado(socket_core);
 
     int operacion;
-    while ((operacion = recibir_operacion(socket_cliente)) != -1) {
-        int size;
-        void* stream;
-        t_buffer* buffer;
-
-        switch (operacion) {
-            case DEVOLUCION_CONTEXTO:
-                atender_devolucion_contexto(socket_cliente);
-                break;
-
-            case SYSCALL_EXIT:
-                atender_syscall_exit(socket_cliente);
-                break;
-
-            case SYSCALL_INIT_JOB:
-                stream = recibir_buffer(&size, socket_cliente);
-                buffer = buffer_wrap(stream, (uint32_t) size);
-                atender_syscall_init_job(socket_cliente, buffer);
-                buffer_destroy(buffer);
-                break;
-
-            case MENSAJE: {
-                stream = recibir_buffer(&size, socket_cliente);
-                buffer = buffer_wrap(stream, (uint32_t) size);
-                char* mensaje = buffer_read_string(buffer);
-                log_info(logger, "Paquete de prueba recibido: %s", mensaje);
-                free(mensaje);
-                buffer_destroy(buffer);
-
-                t_paquete* respuesta = crear_paquete(MENSAJE);
-                agregar_string_a_paquete(respuesta, "OK - paquete recibido por Planificador");
-                enviar_paquete(respuesta, socket_cliente);
-                eliminar_paquete(respuesta);
-                break;
-            }
-
-            default:
-                log_warning(logger, "Operación desconocida recibida de un Core: %d", operacion);
-                break;
-        }
+    t_buffer* payload;
+    while ((operacion = recibir_operacion(socket_core)) != -1 && (payload = recibir_payload(socket_core)) != NULL) {
+        atender_operacion(socket_core, operacion, payload);
+        buffer_destroy(payload);
     }
 
-    scheduler_core_desconectado(socket_cliente);
+    scheduler_core_desconectado(socket_core);
     log_info(logger, "Se desconectó un Core");
-    cerrar_conexion(socket_cliente);
+    cerrar_conexion(socket_core);
     return NULL;
 }
+
+/* ===== CONFIGURACIÓN Y CONEXIONES ===== */
+
+static bool config_es_valida(t_config* config, char* path_config)
+{
+    for (int i = 0; CLAVES_CONFIG[i] != NULL; i++) {
+        if (!config_has_property(config, CLAVES_CONFIG[i])) {
+            fprintf(stderr, "Falta la clave %s en el archivo de configuración %s\n", CLAVES_CONFIG[i], path_config);
+            return false;
+        }
+    }
+    return true;
+}
+
+static t_log_level leer_nivel_de_log(char* nivel)
+{
+    int nivel_leido = log_level_from_string(nivel);
+    return nivel_leido == -1 ? LOG_LEVEL_INFO : (t_log_level) nivel_leido;
+}
+
+static t_algoritmo_corto_plazo leer_algoritmo(char* algoritmo)
+{
+    if (strcmp(algoritmo, "RR") == 0) return ALGORITMO_RR;
+    if (strcmp(algoritmo, "HRRN") == 0) log_warning(logger, "HRRN todavía no está implementado - se usa FIFO");
+    return ALGORITMO_FIFO;
+}
+
+static int conectar_modulo(t_config* config, char* clave_ip, char* clave_puerto, char* modulo)
+{
+    int socket = conectar_con_reintentos(config_get_string_value(config, clave_ip),
+                                         config_get_string_value(config, clave_puerto),
+                                         modulo, REINTENTOS_CONEXION, SEGUNDOS_ENTRE_REINTENTOS);
+    if (socket < 0 || enviar_handshake(socket, MODULO_PLANIFICADOR, "planificador") != 0) {
+        log_error(logger, "No se pudo conectar con %s", modulo);
+        return -1;
+    }
+    log_info(logger, "## Conectado a %s exitosamente", modulo);
+    return socket;
+}
+
+/* ===== MAIN ===== */
 
 int main(int argc, char* argv[])
 {
     if (argc < 3) {
         fprintf(stderr, "Uso: %s [Archivo Config] [Path Job Inicial]\n", argv[0]);
-        return 1;
+        return EXIT_FAILURE;
     }
-
-    logger = log_create("planificador.log", "PLANIFICADOR", true, LOG_LEVEL_INFO);
 
     t_config* config = config_create(argv[1]);
-    if (config == NULL) {
-        log_error(logger, "No se pudo abrir el archivo de configuración: %s", argv[1]);
-        return 1;
+    if (config == NULL || !config_es_valida(config, argv[1])) {
+        fprintf(stderr, "No se pudo cargar el archivo de configuración: %s\n", argv[1]);
+        return EXIT_FAILURE;
     }
 
-    char* puerto_escucha = config_get_string_value(config, "PUERTO_ESCUCHA");
-    char* ip_placa       = config_get_string_value(config, "IP_PLACA");
-    char* puerto_placa   = config_get_string_value(config, "PUERTO_PLACA");
-    char* ip_storage     = config_get_string_value(config, "IP_STORAGE");
-    char* puerto_storage = config_get_string_value(config, "PUERTO_STORAGE");
+    logger = log_create("planificador.log", "PLANIFICADOR", true,
+                        leer_nivel_de_log(config_get_string_value(config, "LOG_LEVEL")));
+    signal(SIGPIPE, SIG_IGN);
 
-    char* algoritmo_str = config_get_string_value(config, "ALGORITMO_PLANIFICACION");
-    if (strcmp(algoritmo_str, "HRRN") == 0) {
-        log_warning(logger, "ALGORITMO_PLANIFICACION=HRRN todavía no está implementado "
-                             "(esta entrega sólo cubre FIFO y RR) - se usa FIFO");
-    }
-    t_algoritmo_corto_plazo algoritmo = (strcmp(algoritmo_str, "RR") == 0) ? ALGORITMO_RR : ALGORITMO_FIFO;
-    int quantum = config_has_property(config, "RR_QUANTUM") ? config_get_int_value(config, "RR_QUANTUM") : 1000;
-    int grado_multiprogramacion = config_has_property(config, "GRADO_MULTIPROGRAMACION")
-                                   ? config_get_int_value(config, "GRADO_MULTIPROGRAMACION") : 1;
-
+    t_algoritmo_corto_plazo algoritmo = leer_algoritmo(config_get_string_value(config, "ALGORITMO_PLANIFICACION"));
     log_info(logger, "Algoritmo de planificación: %s", algoritmo == ALGORITMO_RR ? "RR" : "FIFO");
+    scheduler_init(algoritmo, config_get_int_value(config, "RR_QUANTUM"),
+                   config_get_int_value(config, "GRADO_MULTIPROGRAMACION"));
 
-    scheduler_init(algoritmo, quantum, grado_multiprogramacion);
+    int socket_placa = conectar_modulo(config, "IP_PLACA", "PUERTO_PLACA", "Placa");
+    if (socket_placa < 0) return EXIT_FAILURE;
+    int socket_storage = conectar_modulo(config, "IP_STORAGE", "PUERTO_STORAGE", "Storage");
+    if (socket_storage < 0) return EXIT_FAILURE;
 
-    socket_placa = conectar_con_reintentos(ip_placa, puerto_placa, "Placa", 10, 1);
-    if (socket_placa < 0) {
-        log_error(logger, "No se pudo conectar con la Placa");
-        config_destroy(config);
-        return 1;
+    memoria_iniciar(socket_placa);
+    if (!servicios_iniciar(config_get_string_value(config, "PATH_DATOS"),
+                           config_get_int_value(config, "RETARDO_LOADER"),
+                           config_get_string_value(config, "PATH_REPORTES"))) {
+        log_error(logger, "No se pudo crear el archivo de reportes (PATH_REPORTES debe terminar en .log)");
+        return EXIT_FAILURE;
     }
-    if (enviar_handshake(socket_placa, MODULO_PLANIFICADOR, "planificador") != 0) {
-        log_error(logger, "Handshake con la Placa fue rechazado");
-        config_destroy(config);
-        return 1;
-    }
-    log_info(logger, "## Conectado a Placa exitosamente");
 
-    socket_storage = conectar_con_reintentos(ip_storage, puerto_storage, "Storage", 10, 1);
-    if (socket_storage < 0) {
-        log_error(logger, "No se pudo conectar con el Storage");
-        config_destroy(config);
-        return 1;
-    }
-    if (enviar_handshake(socket_storage, MODULO_PLANIFICADOR, "planificador") != 0) {
-        log_error(logger, "Handshake con el Storage fue rechazado");
-        config_destroy(config);
-        return 1;
-    }
-    log_info(logger, "## Conectado a Storage exitosamente");
-
-    int socket_servidor = iniciar_servidor(puerto_escucha);
+    int socket_servidor = iniciar_servidor(config_get_string_value(config, "PUERTO_ESCUCHA"));
     if (socket_servidor < 0) {
-        log_error(logger, "No se pudo iniciar el servidor para los Cores en el puerto %s", puerto_escucha);
-        config_destroy(config);
-        return 1;
+        log_error(logger, "No se pudo iniciar el servidor para los Cores");
+        return EXIT_FAILURE;
     }
+    log_info(logger, "Servidor de Planificador listo - escuchando Cores en el puerto %s",
+             config_get_string_value(config, "PUERTO_ESCUCHA"));
 
-    log_info(logger, "Servidor de Planificador listo - escuchando Cores en el puerto %s", puerto_escucha);
-
-    t_job* job_inicial = scheduler_crear_job_inicial(argv[2]);
-    if (registrar_job_en_placa(job_inicial->jid, argv[2]) != 0) {
-        log_error(logger, "La Placa rechazó la creación del Job Inicial");
-        config_destroy(config);
-        return 1;
-    }
-    scheduler_admitir_job(job_inicial);
+    scheduler_crear_job(argv[2]);
 
     while (1) {
         int socket_cliente = esperar_cliente(socket_servidor);
@@ -224,5 +285,5 @@ int main(int argc, char* argv[])
     cerrar_servidor(socket_servidor);
     config_destroy(config);
     log_destroy(logger);
-    return 0;
+    return EXIT_SUCCESS;
 }
