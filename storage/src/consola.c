@@ -115,7 +115,8 @@ static void comando_write(char* nombre, char* hexa)
 /* RM <CheckpointName> */
 static void comando_rm(char* nombre)
 {
-    printf("RM %s: %s\n", nombre, fs_resultado_to_string(fs_eliminar_checkpoint(nombre)));
+    uint32_t tamanio;
+    printf("RM %s: %s\n", nombre, fs_resultado_to_string(fs_eliminar_checkpoint(nombre, &tamanio)));
 }
 
 static void mostrar_ayuda(void)

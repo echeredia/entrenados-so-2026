@@ -1,7 +1,9 @@
 #include "filesystem.h"
+#include "journal.h"
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <commons/bitarray.h>
+#include <commons/memory.h>
 
 
 /* ===== FORMATO FAT32_TRAIN ===== */
@@ -32,6 +34,7 @@ static uint32_t inicio_datos;
 static uint32_t entradas_por_bloque;
 static uint32_t cant_entradas;
 static uint32_t retardo_acceso;
+static bool     sincronizar_aplicacion;
 
 static uint32_t*             fat;
 static t_entrada_directorio* directorio;
@@ -52,6 +55,11 @@ static void* bloque(uint32_t numero)
     return volumen + (size_t) numero * tam_bloque;
 }
 
+static bool es_bloque_de_datos(uint32_t numero)
+{
+    return numero >= inicio_datos && numero < cant_bloques;
+}
+
 static void esperar_acceso_bloque(void)
 {
     usleep(retardo_acceso * 1000);
@@ -69,6 +77,8 @@ static void fat_escribir(uint32_t entrada, uint32_t valor)
 {
     esperar_acceso_bloque();
     fat[entrada] = valor;
+    if (valor == FAT_LIBRE) bitarray_clean_bit(bitmap_bloques, entrada);
+    else bitarray_set_bit(bitmap_bloques, entrada);
     log_info(logger, "## Acceso FAT - Entrada: %u - Valor: 0x%08X", entrada, valor);
 }
 
@@ -79,11 +89,13 @@ static void bloque_leer(char* nombre, uint32_t numero, void* destino, uint32_t b
     log_info(logger, "## Acceso Bloque - Checkpoint: %s - Bloque: %u", nombre, numero);
 }
 
-static void bloque_escribir(char* nombre, uint32_t numero, void* origen, uint32_t bytes)
+static void bloque_escribir(char* nombre, uint32_t numero, char* hexa, uint32_t bytes)
 {
+    uint8_t* destino = bloque(numero);
+
     esperar_acceso_bloque();
-    memcpy(bloque(numero), origen, bytes);
-    memset(bloque(numero) + bytes, 0, tam_bloque - bytes);
+    for (uint32_t i = 0; i < bytes; i++) sscanf(hexa + 2 * i, "%2hhx", &destino[i]);
+    memset(destino + bytes, 0, tam_bloque - bytes);
     log_info(logger, "## Acceso Bloque - Checkpoint: %s - Bloque: %u", nombre, numero);
 }
 
@@ -92,7 +104,7 @@ static void bloque_escribir(char* nombre, uint32_t numero, void* origen, uint32_
 
 static bool nombre_valido(char* nombre)
 {
-    return !string_is_empty(nombre) && strlen(nombre) < TAM_NOMBRE_CHECKPOINT;
+    return !string_is_empty(nombre) && strlen(nombre) < TAM_NOMBRE_CHECKPOINT && strchr(nombre, '\n') == NULL;
 }
 
 static int buscar_entrada(char* nombre, int* libre)
@@ -152,28 +164,121 @@ static void leer_cadena(t_entrada_directorio* entrada, uint32_t* cadena, uint32_
     for (uint32_t i = 1; i < cantidad; i++) cadena[i] = fat_leer(cadena[i - 1]);
 }
 
-static void escribir_contenido(char* nombre, uint32_t* cadena, uint32_t cantidad, void* contenido, uint32_t tamanio)
+static uint32_t siguiente_en_cadena(uint32_t* cadena, uint32_t posicion, uint32_t largo)
+{
+    return posicion + 1 < largo ? cadena[posicion + 1] : FAT_FIN;
+}
+
+
+/* ===== MODIFICACIONES ===== */
+
+/* DIRECTORIO */
+static char* modificacion_directorio(uint32_t indice, t_entrada_directorio* entrada)
+{
+    if (entrada->estado == ENTRADA_LIBRE) return string_from_format("OP_DIR: Directorio %u - Libre", indice);
+    return string_from_format("OP_DIR: Directorio %u - Tamaño %u - Bloque Inicial 0x%08X - Checkpoint: %s",
+                              indice, entrada->tamanio, entrada->primer_bloque, entrada->nombre);
+}
+
+static bool aplicar_directorio(char* modificacion)
+{
+    uint32_t indice;
+    int fin = 0;
+    t_entrada_directorio entrada = { .estado = ENTRADA_OCUPADA };
+
+    if (sscanf(modificacion, "OP_DIR: Directorio %u - Tamaño %u - Bloque Inicial 0x%X - Checkpoint: %22[^\n]",
+               &indice, &entrada.tamanio, &entrada.primer_bloque, entrada.nombre) != 4) {
+        if (sscanf(modificacion, "OP_DIR: Directorio %u - Libre%n", &indice, &fin) != 1 || fin == 0) return false;
+        entrada = (t_entrada_directorio){ 0 };
+    }
+    if (indice >= cant_entradas) return false;
+
+    escribir_entrada(indice, &entrada);
+    return true;
+}
+
+/* FAT */
+static char* modificacion_fat(uint32_t entrada, uint32_t valor)
+{
+    return string_from_format("OP_FAT: Entrada 0x%08X -> Valor 0x%08X", entrada, valor);
+}
+
+static bool aplicar_fat(char* modificacion)
+{
+    uint32_t entrada, valor;
+    if (sscanf(modificacion, "OP_FAT: Entrada 0x%X -> Valor 0x%X", &entrada, &valor) != 2
+        || !es_bloque_de_datos(entrada)) return false;
+
+    fat_escribir(entrada, valor);
+    return true;
+}
+
+/* BLOQUES DE DATOS */
+static char* modificacion_bloque(uint32_t numero, void* contenido, uint32_t bytes)
+{
+    char* hexa = mem_hexstring_plain(contenido, bytes);
+    char* modificacion = string_from_format("OP_WRITE: Bloque 0x%08X - Contenido: %s", numero, hexa);
+    free(hexa);
+    return modificacion;
+}
+
+static bool aplicar_bloque(char* nombre, char* modificacion)
+{
+    uint32_t numero;
+    int inicio = 0;
+    if (sscanf(modificacion, "OP_WRITE: Bloque 0x%X - Contenido: %n", &numero, &inicio) != 1 || inicio == 0) return false;
+
+    char* hexa = modificacion + inicio;
+    uint32_t bytes = strlen(hexa) / 2;
+    if (!es_bloque_de_datos(numero) || bytes > tam_bloque) return false;
+
+    bloque_escribir(nombre, numero, hexa, bytes);
+    return true;
+}
+
+static void aplicar_modificacion(char* nombre, char* modificacion)
+{
+    if (!aplicar_directorio(modificacion) && !aplicar_fat(modificacion) && !aplicar_bloque(nombre, modificacion)) {
+        log_warning(logger, "Modificación inválida en el journal: %s", modificacion);
+    }
+}
+
+
+/* ===== ASIENTOS ===== */
+
+static void anotar_cadena(t_list* asiento, uint32_t* cadena, uint32_t bloques_actuales, uint32_t bloques_nuevos)
+{
+    for (uint32_t i = 0; i < bloques_nuevos; i++) {
+        uint32_t valor_nuevo    = siguiente_en_cadena(cadena, i, bloques_nuevos);
+        uint32_t valor_anterior = i < bloques_actuales ? siguiente_en_cadena(cadena, i, bloques_actuales) : FAT_LIBRE;
+        if (valor_nuevo != valor_anterior) list_add(asiento, modificacion_fat(cadena[i], valor_nuevo));
+    }
+    for (uint32_t i = bloques_nuevos; i < bloques_actuales; i++) list_add(asiento, modificacion_fat(cadena[i], FAT_LIBRE));
+}
+
+static void anotar_contenido(t_list* asiento, uint32_t* cadena, uint32_t cantidad, void* contenido, uint32_t tamanio)
 {
     for (uint32_t i = 0; i < cantidad; i++) {
         uint32_t desplazamiento = i * tam_bloque;
-        bloque_escribir(nombre, cadena[i], contenido + desplazamiento, minimo(tam_bloque, tamanio - desplazamiento));
+        list_add(asiento, modificacion_bloque(cadena[i], contenido + desplazamiento,
+                                              minimo(tam_bloque, tamanio - desplazamiento)));
     }
 }
 
-static void enlazar_cadena(uint32_t* cadena, uint32_t cantidad)
+static void aplicar_asiento(char* nombre, t_list* modificaciones)
 {
-    for (uint32_t i = 0; i < cantidad; i++) {
-        fat_escribir(cadena[i], i + 1 < cantidad ? cadena[i + 1] : FAT_FIN);
-        bitarray_set_bit(bitmap_bloques, cadena[i]);
-    }
+    for (int i = 0; i < list_size(modificaciones); i++) aplicar_modificacion(nombre, list_get(modificaciones, i));
+    if (sincronizar_aplicacion) msync(volumen, tamanio_volumen, MS_SYNC);
 }
 
-static void liberar_bloques(uint32_t* bloques, uint32_t cantidad)
+static t_resultado_fs ejecutar_asiento(char* operacion, char* nombre, t_list* modificaciones)
 {
-    for (uint32_t i = 0; i < cantidad; i++) {
-        fat_escribir(bloques[i], FAT_LIBRE);
-        bitarray_clean_bit(bitmap_bloques, bloques[i]);
-    }
+    uint32_t id;
+    if (!journal_asentar(operacion, nombre, modificaciones, &id)) return FS_ERROR_JOURNAL;
+
+    aplicar_asiento(nombre, modificaciones);
+    journal_marcar_aplicado(id);
+    return FS_OK;
 }
 
 
@@ -210,20 +315,20 @@ t_resultado_fs fs_guardar_checkpoint(char* nombre, void* contenido, uint32_t tam
     }
     if (bloques_actuales > 0) leer_cadena(&actual, cadena, bloques_actuales);
 
-    escribir_contenido(nombre, cadena, bloques_nuevos, contenido, tamanio);
-    enlazar_cadena(cadena, bloques_nuevos);
-
     t_entrada_directorio nueva = { .estado = ENTRADA_OCUPADA, .tamanio = tamanio, .primer_bloque = cadena[0] };
     strncpy(nueva.nombre, nombre, TAM_NOMBRE_CHECKPOINT - 1);
-    escribir_entrada(indice != -1 ? indice : libre, &nueva);
 
-    if (bloques_actuales > bloques_nuevos) {
-        liberar_bloques(cadena + bloques_nuevos, bloques_actuales - bloques_nuevos);
-    }
+    t_list* asiento = list_create();
+    list_add(asiento, modificacion_directorio(indice != -1 ? indice : libre, &nueva));
+    anotar_cadena(asiento, cadena, bloques_actuales, bloques_nuevos);
+    anotar_contenido(asiento, cadena, bloques_nuevos, contenido, tamanio);
 
+    t_resultado_fs resultado = ejecutar_asiento("Guardar", nombre, asiento);
+
+    list_destroy_and_destroy_elements(asiento, free);
     free(cadena);
     pthread_mutex_unlock(&mutex_fs);
-    return FS_OK;
+    return resultado;
 }
 
 /* CARGAR */
@@ -253,7 +358,7 @@ t_resultado_fs fs_cargar_checkpoint(char* nombre, uint32_t limite, void** conten
 }
 
 /* ELIMINAR */
-t_resultado_fs fs_eliminar_checkpoint(char* nombre)
+t_resultado_fs fs_eliminar_checkpoint(char* nombre, uint32_t* tamanio)
 {
     pthread_mutex_lock(&mutex_fs);
 
@@ -269,12 +374,17 @@ t_resultado_fs fs_eliminar_checkpoint(char* nombre)
     uint32_t* cadena = malloc(sizeof(uint32_t) * cantidad);
     leer_cadena(&entrada, cadena, cantidad);
 
-    escribir_entrada(indice, &(t_entrada_directorio){ 0 });
-    liberar_bloques(cadena, cantidad);
+    t_list* asiento = list_create();
+    list_add(asiento, modificacion_directorio(indice, &(t_entrada_directorio){ 0 }));
+    anotar_cadena(asiento, cadena, cantidad, 0);
 
+    t_resultado_fs resultado = ejecutar_asiento("Eliminar", nombre, asiento);
+    *tamanio = entrada.tamanio;
+
+    list_destroy_and_destroy_elements(asiento, free);
     free(cadena);
     pthread_mutex_unlock(&mutex_fs);
-    return FS_OK;
+    return resultado;
 }
 
 
@@ -325,10 +435,11 @@ static bool superbloque_coincide_con_config(void)
 
 static bool calcular_geometria(t_config_storage* config)
 {
-    tam_bloque         = config->tam_bloque;
-    cant_bloques       = config->cant_bloques;
-    bloques_directorio = config->bloques_directorio;
-    retardo_acceso     = config->retardo_acceso_bloque;
+    tam_bloque             = config->tam_bloque;
+    cant_bloques           = config->cant_bloques;
+    bloques_directorio     = config->bloques_directorio;
+    retardo_acceso         = config->retardo_acceso_bloque;
+    sincronizar_aplicacion = config->sincronizar_aplicacion;
 
     uint32_t bloques_fat = (cant_bloques * sizeof(uint32_t) + tam_bloque - 1) / tam_bloque;
     inicio_directorio   = 1 + bloques_fat;
@@ -355,7 +466,7 @@ static void formatear(void)
     msync(volumen, tamanio_volumen, MS_SYNC);
 }
 
-static bool montar_volumen(char* path)
+static bool montar_volumen(char* path, bool* formateado)
 {
     archivo_volumen = fopen(path, "a+");
     if (archivo_volumen == NULL) {
@@ -365,13 +476,13 @@ static bool montar_volumen(char* path)
 
     fseek(archivo_volumen, 0, SEEK_END);
     long tamanio_archivo = ftell(archivo_volumen);
-    bool es_nuevo = tamanio_archivo == 0;
+    *formateado = tamanio_archivo == 0;
 
-    if (es_nuevo && ftruncate(fileno(archivo_volumen), tamanio_volumen) != 0) {
+    if (*formateado && ftruncate(fileno(archivo_volumen), tamanio_volumen) != 0) {
         log_error(logger, "No se pudo dimensionar el volumen %s", path);
         return false;
     }
-    if (!es_nuevo && (size_t) tamanio_archivo != tamanio_volumen) {
+    if (!*formateado && (size_t) tamanio_archivo != tamanio_volumen) {
         log_error(logger, "El volumen %s mide %ld bytes y la configuración pide %zu", path, tamanio_archivo, tamanio_volumen);
         return false;
     }
@@ -384,7 +495,7 @@ static bool montar_volumen(char* path)
     fat        = bloque(1);
     directorio = bloque(inicio_directorio);
 
-    if (es_nuevo) {
+    if (*formateado) {
         formatear();
         log_info(logger, "Volumen FAT32_TRAIN formateado: %s", path);
         return true;
@@ -402,18 +513,22 @@ bool fs_iniciar(t_config_storage* config)
     if (!calcular_geometria(config)) return false;
 
     mkdir(config->path_storage, 0775);
-    char* separador = string_ends_with(config->path_storage, "/") ? "" : "/";
-    char* path = string_from_format("%s%s%s", config->path_storage, separador, ARCHIVO_VOLUMEN);
-    bool montado = montar_volumen(path);
+    char* path = string_from_format("%s%s", config->path_storage, ARCHIVO_VOLUMEN);
+    bool formateado;
+    bool montado = montar_volumen(path, &formateado);
     free(path);
     if (!montado) return false;
 
     bitmap_crear();
+    if (!journal_iniciar(config, formateado)) return false;
+
+    journal_recuperar(aplicar_asiento);
     return true;
 }
 
 void fs_destruir(void)
 {
+    journal_destruir();
     munmap(volumen, tamanio_volumen);
     fclose(archivo_volumen);
     free(bitmap_bloques->bitarray);
@@ -451,7 +566,8 @@ char* fs_resultado_to_string(t_resultado_fs resultado)
         case FS_NO_EXISTE:        return "el Checkpoint no existe";
         case FS_SIN_ESPACIO:      return "no hay bloques libres suficientes";
         case FS_DIRECTORIO_LLENO: return "el directorio está lleno";
-        case FS_NOMBRE_INVALIDO:  return "nombre inválido (de 1 a 22 caracteres)";
+        case FS_NOMBRE_INVALIDO:  return "nombre inválido (de 1 a 22 caracteres, en una sola línea)";
+        case FS_ERROR_JOURNAL:    return "no se pudo grabar el journal en disco";
         default:                  return "resultado desconocido";
     }
 }

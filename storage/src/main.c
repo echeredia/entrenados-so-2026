@@ -1,9 +1,118 @@
 #include "configuracion.h"
 #include "filesystem.h"
 #include "consola.h"
+#include "protocolo.h"
+#include <signal.h>
+
+
+/* ===== RESPUESTAS ===== */
+
+static void responder(int socket_cliente, t_paquete* respuesta)
+{
+    enviar_paquete(respuesta, socket_cliente);
+    eliminar_paquete(respuesta);
+}
+
+static void responder_error(int socket_cliente, char* nombre, t_resultado_fs resultado)
+{
+    log_warning(logger, "No se pudo atender el pedido sobre %s: %s", nombre, fs_resultado_to_string(resultado));
+
+    t_paquete* respuesta = crear_paquete(ERROR);
+    agregar_string_a_paquete(respuesta, fs_resultado_to_string(resultado));
+    responder(socket_cliente, respuesta);
+}
+
+
+/* ===== OPERACIONES DEL PLANIFICADOR ===== */
+
+/* GUARDAR */
+static void atender_guardar(int socket_cliente, t_buffer* pedido)
+{
+    char* nombre = buffer_read_string(pedido);
+    uint32_t tamanio = buffer_read_uint32(pedido);
+    log_info(logger, "## Solicitud Guardar Checkpoint: %s", nombre);
+
+    t_resultado_fs resultado = fs_guardar_checkpoint(nombre, pedido->stream + pedido->offset, tamanio);
+    if (resultado == FS_OK) {
+        log_info(logger, "## Guardado Checkpoint: %s - Tamaño: %u completada", nombre, tamanio);
+        responder(socket_cliente, crear_paquete(OK));
+    } else {
+        responder_error(socket_cliente, nombre, resultado);
+    }
+    free(nombre);
+}
+
+/* CARGAR */
+static void atender_cargar(int socket_cliente, t_buffer* pedido)
+{
+    char* nombre = buffer_read_string(pedido);
+    log_info(logger, "## Solicitud Cargar Checkpoint: %s", nombre);
+
+    void* contenido;
+    uint32_t tamanio;
+    t_resultado_fs resultado = fs_cargar_checkpoint(nombre, UINT32_MAX, &contenido, &tamanio);
+    if (resultado == FS_OK) {
+        log_info(logger, "## Carga Checkpoint: %s - Tamaño: %u completada", nombre, tamanio);
+        t_paquete* respuesta = crear_paquete(OK);
+        agregar_a_paquete(respuesta, contenido, tamanio);
+        responder(socket_cliente, respuesta);
+        free(contenido);
+    } else {
+        responder_error(socket_cliente, nombre, resultado);
+    }
+    free(nombre);
+}
+
+/* ELIMINAR */
+static void atender_eliminar(int socket_cliente, t_buffer* pedido)
+{
+    char* nombre = buffer_read_string(pedido);
+    log_info(logger, "## Solicitud Eliminacion Checkpoint: %s", nombre);
+
+    uint32_t tamanio;
+    t_resultado_fs resultado = fs_eliminar_checkpoint(nombre, &tamanio);
+    if (resultado == FS_OK) {
+        log_info(logger, "## Eliminacion Checkpoint: %s - Tamaño: %u completada", nombre, tamanio);
+        responder(socket_cliente, crear_paquete(OK));
+    } else {
+        responder_error(socket_cliente, nombre, resultado);
+    }
+    free(nombre);
+}
+
+/* PAQUETE DE PRUEBA (CHECKPOINT 1) */
+static void atender_mensaje(int socket_cliente, t_buffer* pedido)
+{
+    char* mensaje = buffer_read_string(pedido);
+    log_info(logger, "Paquete de prueba recibido: %s", mensaje);
+    free(mensaje);
+
+    t_paquete* respuesta = crear_paquete(MENSAJE);
+    agregar_string_a_paquete(respuesta, "OK - paquete recibido por Storage");
+    responder(socket_cliente, respuesta);
+}
 
 
 /* ===== ATENCIÓN DE CLIENTES ===== */
+
+static t_buffer* recibir_pedido(int socket_cliente)
+{
+    int size = -1;
+    void* stream = recibir_buffer(&size, socket_cliente);
+    if (stream == NULL) return size == 0 ? buffer_create() : NULL;
+    return buffer_wrap(stream, size);
+}
+
+static void atender_operacion(int socket_cliente, int operacion, t_buffer* pedido)
+{
+    switch (operacion) {
+        case STORAGE_OP_GUARDAR_CHECKPOINT:  atender_guardar(socket_cliente, pedido); break;
+        case STORAGE_OP_CARGAR_CHECKPOINT:   atender_cargar(socket_cliente, pedido); break;
+        case STORAGE_OP_ELIMINAR_CHECKPOINT: atender_eliminar(socket_cliente, pedido); break;
+        case MENSAJE:                        atender_mensaje(socket_cliente, pedido); break;
+        default: log_warning(logger, "Operación desconocida recibida: %d", operacion);
+    }
+}
 
 static void* atender_cliente(void* arg)
 {
@@ -23,23 +132,10 @@ static void* atender_cliente(void* arg)
     free(identificador);
 
     int operacion;
-    while ((operacion = recibir_operacion(socket_cliente)) != -1) {
-        if (operacion == MENSAJE) {
-            int size;
-            void* stream = recibir_buffer(&size, socket_cliente);
-            t_buffer* buffer = buffer_wrap(stream, (uint32_t) size);
-            char* mensaje = buffer_read_string(buffer);
-
-            log_info(logger, "Paquete de prueba recibido de %s: %s", modulo_to_string(modulo), mensaje);
-
-            free(mensaje);
-            buffer_destroy(buffer);
-
-            t_paquete* respuesta = crear_paquete(MENSAJE);
-            agregar_string_a_paquete(respuesta, "OK - paquete recibido por Storage");
-            enviar_paquete(respuesta, socket_cliente);
-            eliminar_paquete(respuesta);
-        }
+    t_buffer* pedido;
+    while ((operacion = recibir_operacion(socket_cliente)) != -1 && (pedido = recibir_pedido(socket_cliente)) != NULL) {
+        atender_operacion(socket_cliente, operacion, pedido);
+        buffer_destroy(pedido);
     }
 
     log_info(logger, "Se desconectó el módulo %s", modulo_to_string(modulo));
@@ -58,6 +154,7 @@ int main(int argc, char* argv[])
     }
 
     logger = log_create("storage.log", "STORAGE", true, LOG_LEVEL_INFO);
+    signal(SIGPIPE, SIG_IGN);
 
     t_config_storage* config = config_storage_cargar(argv[1]);
     if (config == NULL) {
@@ -66,7 +163,7 @@ int main(int argc, char* argv[])
     }
     logger->detail = config->log_level;
 
-    /* FILESYSTEM */
+    /* FILESYSTEM Y JOURNAL */
     if (!fs_iniciar(config)) {
         config_storage_destruir(config);
         log_destroy(logger);

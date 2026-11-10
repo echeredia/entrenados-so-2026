@@ -49,6 +49,15 @@ static bool tiene_valores_validos(t_config_storage* config)
 }
 
 
+/* ===== CLAVES OPCIONALES ===== */
+
+static bool leer_sincronizar_aplicacion(t_config* config)
+{
+    return !config_has_property(config, "SINCRONIZAR_APLICACION")
+        || string_equals_ignore_case(config_get_string_value(config, "SINCRONIZAR_APLICACION"), "true");
+}
+
+
 /* ===== CARGA ===== */
 
 t_config_storage* config_storage_cargar(char* path_config)
@@ -64,15 +73,18 @@ t_config_storage* config_storage_cargar(char* path_config)
     }
 
     t_config_storage* config_storage = malloc(sizeof(t_config_storage));
-    config_storage->puerto_escucha        = string_duplicate(config_get_string_value(config, "PUERTO_ESCUCHA"));
-    config_storage->log_level             = log_level_from_string(config_get_string_value(config, "LOG_LEVEL"));
-    config_storage->path_storage          = string_duplicate(config_get_string_value(config, "PATH_STORAGE"));
-    config_storage->cant_bloques          = config_get_int_value(config, "CANT_BLOQUES");
-    config_storage->tam_bloque            = config_get_int_value(config, "TAM_BLOQUE");
-    config_storage->bloques_directorio    = config_get_int_value(config, "BLOQUES_DIRECTORIO");
-    config_storage->retardo_acceso_bloque = config_get_int_value(config, "RETARDO_ACCESO_BLOQUE");
-    config_storage->retardo_commit        = config_get_int_value(config, "RETARDO_COMMIT");
+    config_storage->puerto_escucha         = string_duplicate(config_get_string_value(config, "PUERTO_ESCUCHA"));
+    config_storage->log_level              = log_level_from_string(config_get_string_value(config, "LOG_LEVEL"));
+    config_storage->path_storage           = string_duplicate(config_get_string_value(config, "PATH_STORAGE"));
+    config_storage->cant_bloques           = config_get_int_value(config, "CANT_BLOQUES");
+    config_storage->tam_bloque             = config_get_int_value(config, "TAM_BLOQUE");
+    config_storage->bloques_directorio     = config_get_int_value(config, "BLOQUES_DIRECTORIO");
+    config_storage->retardo_acceso_bloque  = config_get_int_value(config, "RETARDO_ACCESO_BLOQUE");
+    config_storage->retardo_commit         = config_get_int_value(config, "RETARDO_COMMIT");
+    config_storage->sincronizar_aplicacion = leer_sincronizar_aplicacion(config);
     config_destroy(config);
+
+    if (!string_ends_with(config_storage->path_storage, "/")) string_append(&config_storage->path_storage, "/");
 
     if (!tiene_valores_validos(config_storage)) {
         config_storage_destruir(config_storage);
