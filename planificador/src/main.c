@@ -1,15 +1,18 @@
 #include "scheduler.h"
 #include "memoria.h"
 #include "servicios.h"
+#include "checkpoints.h"
 
 #define REINTENTOS_CONEXION       10
 #define SEGUNDOS_ENTRE_REINTENTOS 1
 
 static char* CLAVES_CONFIG[] = {
     "PUERTO_ESCUCHA", "IP_PLACA", "PUERTO_PLACA", "IP_STORAGE", "PUERTO_STORAGE", "LOG_LEVEL",
-    "ALGORITMO_PLANIFICACION", "RR_QUANTUM", "GRADO_MULTIPROGRAMACION",
+    "ALGORITMO_PLANIFICACION", "RR_QUANTUM", "ESTIMACION_INICIAL", "HRRN_ALFA", "GRADO_MULTIPROGRAMACION",
     "PATH_DATOS", "RETARDO_LOADER", "PATH_REPORTES", NULL
 };
+
+static char* ALGORITMOS[] = { [ALGORITMO_FIFO] = "FIFO", [ALGORITMO_RR] = "RR", [ALGORITMO_HRRN] = "HRRN" };
 
 /* ===== RESPUESTAS AL CORE ===== */
 
@@ -104,24 +107,24 @@ static void atender_page_fault(int socket_core, t_buffer* payload)
     scheduler_page_fault(socket_core, jid, &contexto, buffer_read_uint32(payload));
 }
 
-static void atender_servicio(int socket_core, t_buffer* payload, char* syscall, t_tipo_servicio servicio)
+static t_job* bloquear_por_syscall(int socket_core, t_buffer* payload, char* syscall)
 {
     t_contexto contexto;
     uint32_t jid = leer_devolucion(payload, &contexto);
     scheduler_registrar_syscall(jid, syscall);
+    return scheduler_bloquear(socket_core, jid, &contexto);
+}
 
-    t_job* job = scheduler_bloquear(socket_core, jid, &contexto);
+static void atender_servicio(int socket_core, t_buffer* payload, char* syscall, t_tipo_servicio servicio)
+{
+    t_job* job = bloquear_por_syscall(socket_core, payload, syscall);
     if (job != NULL) servicios_solicitar(servicio, job, payload);
 }
 
-static void atender_checkpoint(int socket_core, t_buffer* payload, char* syscall)
+static void atender_checkpoint(int socket_core, t_buffer* payload, char* syscall, storage_op_code operacion)
 {
-    t_contexto contexto;
-    uint32_t jid = leer_devolucion(payload, &contexto);
-    scheduler_registrar_syscall(jid, syscall);
-
-    log_warning(logger, "## (%u) - %s necesita al Storage (checkpoint 4)", jid, syscall);
-    scheduler_finalizar(socket_core, jid, &contexto, "CHECKPOINT_NO_DISPONIBLE");
+    t_job* job = bloquear_por_syscall(socket_core, payload, syscall);
+    if (job != NULL) checkpoints_solicitar(operacion, job, payload);
 }
 
 static void atender_exit(int socket_core, t_buffer* payload)
@@ -146,9 +149,9 @@ static void atender_operacion(int socket_core, int operacion, t_buffer* payload)
         case SYSCALL_LOAD_BATCH:        atender_servicio(socket_core, payload, "LOAD_BATCH", SERVICIO_LOADER); break;
         case SYSCALL_LABEL:             atender_servicio(socket_core, payload, "LABEL", SERVICIO_LABELER); break;
         case SYSCALL_REPORT:            atender_servicio(socket_core, payload, "REPORT", SERVICIO_LOGGER); break;
-        case SYSCALL_SAVE_CHECKPOINT:   atender_checkpoint(socket_core, payload, "SAVE_CHECKPOINT"); break;
-        case SYSCALL_LOAD_CHECKPOINT:   atender_checkpoint(socket_core, payload, "LOAD_CHECKPOINT"); break;
-        case SYSCALL_DELETE_CHECKPOINT: atender_checkpoint(socket_core, payload, "DELETE_CHECKPOINT"); break;
+        case SYSCALL_SAVE_CHECKPOINT:   atender_checkpoint(socket_core, payload, "SAVE_CHECKPOINT", STORAGE_OP_GUARDAR_CHECKPOINT); break;
+        case SYSCALL_LOAD_CHECKPOINT:   atender_checkpoint(socket_core, payload, "LOAD_CHECKPOINT", STORAGE_OP_CARGAR_CHECKPOINT); break;
+        case SYSCALL_DELETE_CHECKPOINT: atender_checkpoint(socket_core, payload, "DELETE_CHECKPOINT", STORAGE_OP_ELIMINAR_CHECKPOINT); break;
         case SYSCALL_EXIT:              atender_exit(socket_core, payload); break;
         default: log_warning(logger, "Operación desconocida recibida de un Core: %d", operacion);
     }
@@ -203,10 +206,12 @@ static t_log_level leer_nivel_de_log(char* nivel)
     return nivel_leido == -1 ? LOG_LEVEL_INFO : (t_log_level) nivel_leido;
 }
 
-static t_algoritmo_corto_plazo leer_algoritmo(char* algoritmo)
+static t_algoritmo_corto_plazo leer_algoritmo(char* nombre)
 {
-    if (strcmp(algoritmo, "RR") == 0) return ALGORITMO_RR;
-    if (strcmp(algoritmo, "HRRN") == 0) log_warning(logger, "HRRN todavía no está implementado - se usa FIFO");
+    for (t_algoritmo_corto_plazo algoritmo = ALGORITMO_FIFO; algoritmo <= ALGORITMO_HRRN; algoritmo++) {
+        if (strcmp(nombre, ALGORITMOS[algoritmo]) == 0) return algoritmo;
+    }
+    log_warning(logger, "Algoritmo de planificación desconocido: %s - se usa FIFO", nombre);
     return ALGORITMO_FIFO;
 }
 
@@ -243,9 +248,11 @@ int main(int argc, char* argv[])
     signal(SIGPIPE, SIG_IGN);
 
     t_algoritmo_corto_plazo algoritmo = leer_algoritmo(config_get_string_value(config, "ALGORITMO_PLANIFICACION"));
-    log_info(logger, "Algoritmo de planificación: %s", algoritmo == ALGORITMO_RR ? "RR" : "FIFO");
+    log_info(logger, "Algoritmo de planificación: %s", ALGORITMOS[algoritmo]);
     scheduler_init(algoritmo, config_get_int_value(config, "RR_QUANTUM"),
-                   config_get_int_value(config, "GRADO_MULTIPROGRAMACION"));
+                   config_get_int_value(config, "GRADO_MULTIPROGRAMACION"),
+                   config_get_double_value(config, "ESTIMACION_INICIAL"),
+                   config_get_double_value(config, "HRRN_ALFA"));
 
     int socket_placa = conectar_modulo(config, "IP_PLACA", "PUERTO_PLACA", "Placa");
     if (socket_placa < 0) return EXIT_FAILURE;
@@ -253,6 +260,7 @@ int main(int argc, char* argv[])
     if (socket_storage < 0) return EXIT_FAILURE;
 
     memoria_iniciar(socket_placa);
+    checkpoints_iniciar(socket_storage);
     if (!servicios_iniciar(config_get_string_value(config, "PATH_DATOS"),
                            config_get_int_value(config, "RETARDO_LOADER"),
                            config_get_string_value(config, "PATH_REPORTES"))) {

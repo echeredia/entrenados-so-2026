@@ -4,7 +4,7 @@
 
 static t_list*  todos_los_jobs;
 static t_queue* cola_new;
-static t_queue* cola_ready;
+static t_list*  cola_ready;
 static t_list*  cores_libres;
 
 static pthread_mutex_t mutex_scheduler = PTHREAD_MUTEX_INITIALIZER;
@@ -12,6 +12,8 @@ static pthread_mutex_t mutex_scheduler = PTHREAD_MUTEX_INITIALIZER;
 static t_algoritmo_corto_plazo algoritmo_cp;
 static int quantum_ms;
 static int grado_multiprogramacion;
+static double estimacion_inicial;
+static double alfa;
 static uint32_t proximo_jid = 0;
 
 typedef struct {
@@ -67,6 +69,40 @@ static void* controlar_quantum(void* arg)
     return NULL;
 }
 
+/* ===== HRRN ===== */
+
+static void estimar_proxima_rafaga(t_job* job)
+{
+    double rafaga_real = job_ms_en_estado_actual(job);
+    job->estimacion_rafaga = alfa * job->estimacion_rafaga + (1 - alfa) * rafaga_real;
+}
+
+static double tasa_de_respuesta(t_job* job)
+{
+    double espera = job_ms_en_estado_actual(job);
+    return (espera + job->estimacion_rafaga) / job->estimacion_rafaga;
+}
+
+static t_job* elegir_por_hrrn(void)
+{
+    t_job* elegido = NULL;
+    double mayor_tasa = 0;
+
+    for (int i = 0; i < list_size(cola_ready); i++) {
+        t_job* job = list_get(cola_ready, i);
+        double tasa = tasa_de_respuesta(job);
+        log_info(logger, "## (%u) - Prioridad HRRN calculada: %.2f - Estimación próxima ráfaga: %.0f",
+                 job->jid, tasa, job->estimacion_rafaga);
+
+        if (elegido == NULL || tasa > mayor_tasa) {
+            elegido = job;
+            mayor_tasa = tasa;
+        }
+    }
+    list_remove_element(cola_ready, elegido);
+    return elegido;
+}
+
 /* ===== CORTO PLAZO ===== */
 
 static void despachar(t_job* job, int socket_core)
@@ -86,18 +122,23 @@ static void despachar(t_job* job, int socket_core)
     pthread_detach(hilo_quantum);
 }
 
+static t_job* proximo_a_ejecutar(void)
+{
+    return algoritmo_cp == ALGORITMO_HRRN ? elegir_por_hrrn() : list_remove(cola_ready, 0);
+}
+
 static void planificar_corto_plazo(void)
 {
-    while (!list_is_empty(cores_libres) && !queue_is_empty(cola_ready)) {
+    while (!list_is_empty(cores_libres) && !list_is_empty(cola_ready)) {
         int socket_core = (int)(intptr_t) list_remove(cores_libres, 0);
-        despachar(queue_pop(cola_ready), socket_core);
+        despachar(proximo_a_ejecutar(), socket_core);
     }
 }
 
 static void pasar_a_ready(t_job* job)
 {
     job_cambiar_estado(job, ESTADO_READY);
-    queue_push(cola_ready, job);
+    list_add(cola_ready, job);
 }
 
 /* ===== LARGO PLAZO ===== */
@@ -131,22 +172,24 @@ static void planificar(void)
 
 /* ===== INICIALIZACIÓN Y CREACIÓN DE JOBS ===== */
 
-void scheduler_init(t_algoritmo_corto_plazo algoritmo, int quantum, int grado)
+void scheduler_init(t_algoritmo_corto_plazo algoritmo, int quantum, int grado, double estimacion, double alfa_hrrn)
 {
     todos_los_jobs = list_create();
     cola_new = queue_create();
-    cola_ready = queue_create();
+    cola_ready = list_create();
     cores_libres = list_create();
 
     algoritmo_cp = algoritmo;
     quantum_ms = quantum;
     grado_multiprogramacion = grado;
+    estimacion_inicial = estimacion;
+    alfa = alfa_hrrn;
 }
 
 void scheduler_crear_job(char* path_pseudocodigo)
 {
     pthread_mutex_lock(&mutex_scheduler);
-    t_job* job = job_create(proximo_jid++, path_pseudocodigo);
+    t_job* job = job_create(proximo_jid++, path_pseudocodigo, estimacion_inicial);
     list_add(todos_los_jobs, job);
     queue_push(cola_new, job);
     planificar();
@@ -226,6 +269,7 @@ static t_job* liberar_core(int socket_core, uint32_t jid, t_contexto* contexto)
         return NULL;
     }
     if (contexto != NULL) job->contexto = *contexto;
+    if (algoritmo_cp == ALGORITMO_HRRN) estimar_proxima_rafaga(job);
     job->socket_core_actual = -1;
     return job;
 }

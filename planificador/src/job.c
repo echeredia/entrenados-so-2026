@@ -16,7 +16,7 @@ char* estado_to_string(t_estado_job estado)
 
 /* ===== CREACIÓN Y DESTRUCCIÓN ===== */
 
-t_job* job_create(uint32_t jid, char* path_pseudocodigo)
+t_job* job_create(uint32_t jid, char* path_pseudocodigo, double estimacion_inicial)
 {
     t_job* job = malloc(sizeof(t_job));
     job->jid = jid;
@@ -24,6 +24,7 @@ t_job* job_create(uint32_t jid, char* path_pseudocodigo)
     job->estado = ESTADO_NEW;
     contexto_inicializar(&job->contexto);
     job->socket_core_actual = -1;
+    job->estimacion_rafaga = estimacion_inicial;
 
     clock_gettime(CLOCK_MONOTONIC, &job->t_creado);
     job->t_entro_estado = job->t_creado;
@@ -58,9 +59,14 @@ static double ms_desde(struct timespec* desde)
     return (ahora.tv_sec - desde->tv_sec) * 1000.0 + (ahora.tv_nsec - desde->tv_nsec) / 1e6;
 }
 
+double job_ms_en_estado_actual(t_job* job)
+{
+    return ms_desde(&job->t_entro_estado);
+}
+
 void job_cambiar_estado(t_job* job, t_estado_job nuevo_estado)
 {
-    double ms_en_estado_anterior = ms_desde(&job->t_entro_estado);
+    double ms_en_estado_anterior = job_ms_en_estado_actual(job);
 
     if (job->estado == ESTADO_NEW)   job->ms_acumulado_new   += ms_en_estado_anterior;
     if (job->estado == ESTADO_READY) job->ms_acumulado_ready += ms_en_estado_anterior;
