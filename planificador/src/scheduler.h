@@ -5,10 +5,12 @@
 
 typedef enum {
     ALGORITMO_FIFO,
-    ALGORITMO_RR
+    ALGORITMO_RR,
+    ALGORITMO_HRRN
 } t_algoritmo_corto_plazo;
 
-void   scheduler_init(t_algoritmo_corto_plazo algoritmo, int quantum_ms, int grado_multiprogramacion);
+void   scheduler_init(t_algoritmo_corto_plazo algoritmo, int quantum_ms, int grado_multiprogramacion,
+                      double estimacion_inicial, double alfa);
 void   scheduler_crear_job(char* path_pseudocodigo);
 
 /* ===== CORES ===== */
