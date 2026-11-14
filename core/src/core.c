@@ -1,12 +1,34 @@
 #include <utils/utilsCore.h>
 
-// Core: ejecuta los Jobs con el ciclo Fetch → Decode → Execute → Check Interrupt.
-// Tipos y prototipos en utils/src/utils/utilsCore.h.
+
+/* ===== PROTOCOLO DE MEMORIA (CHECKPOINT 3) ===== */
+
+static const t_resultado_ejecucion EJECUCION_PAGE_FAULT = (t_resultado_ejecucion) (EJECUCION_ERROR + 1);
+
+typedef struct {
+    uint32_t pagina;
+    uint32_t marco;
+} t_marco_obtenido;
+
+/* PROTOTIPOS */
+int                   consultar_placa(t_paquete* paquete, t_buffer** payload_out);
+t_buffer*             recibir_datos_placa(void);
+bool                  obtener_tamanio_pagina(void);
+int                   pedir_marco_a_placa(uint32_t jid, uint32_t nro_pagina, uint32_t* marco);
+bool                  leer_de_placa(uint32_t jid, t_direccion_fisica* df, void* destino);
+bool                  escribir_en_placa(uint32_t jid, t_direccion_fisica* df, void* origen);
+bool                  deslockear_paginas(uint32_t jid);
+t_resultado_ejecucion devolver_por_page_fault(t_ejecucion* ejecucion);
+t_resultado_ejecucion mmu_traducir(t_ejecucion* ejecucion, uint32_t direccion_logica, uint32_t tamanio, t_list* direcciones);
+t_resultado_ejecucion obtener_marco(t_ejecucion* ejecucion, uint32_t nro_pagina, uint32_t* marco);
+bool                  leer_memoria(t_ejecucion* ejecucion, t_list* direcciones, void* destino);
+bool                  escribir_memoria(t_ejecucion* ejecucion, t_list* direcciones, void* origen);
+t_resultado_ejecucion ejecutar_instruccion_entrenamiento(t_ejecucion* ejecucion, t_instruccion* instruccion);
+t_resultado_ejecucion operar_entrenamiento(t_ejecucion* ejecucion, t_codigo_instruccion codigo, t_list** direcciones, uint32_t* acumulador);
+t_resultado_ejecucion syscall_memoria(t_ejecucion* ejecucion, t_instruccion* instruccion, op_code syscall);
 
 
 /* ===== VARIABLES GLOBALES ===== */
-// static: solo se usan en este archivo. No van en utilsCore.h porque ese header
-// lo incluyen dos .c y daría "multiple definition" al linkear.
 
 #define REINTENTOS_CONEXION       10
 #define SEGUNDOS_ENTRE_REINTENTOS 1
@@ -27,9 +49,13 @@ static bool placa_conectada = false;
 static bool     hay_job_en_ejecucion = false;
 static uint32_t jid_en_ejecucion = 0;
 
-// Interrupción pendiente: se registra al llegar y se atiende en Check Interrupt
 static bool                interrupcion_pendiente = false;
 static t_motivo_devolucion motivo_interrupcion;
+
+static uint32_t tam_pagina = 0;
+static t_list*  marcos_instruccion = NULL;
+static bool     mantener_lockeo = false;
+static uint32_t pagina_faltante = 0;
 
 
 /* ===== MAIN ===== */
@@ -43,13 +69,11 @@ int main(int argc, char* argv[])
 
     if (!iniciar_parametros_core(argv[1], argv[2])) return EXIT_FAILURE;
 
-    // Si el otro extremo se cae, send() devuelve error en vez de matar el proceso
     signal(SIGPIPE, SIG_IGN);
 
     bool conectado = iniciar_conexion_modulos();
 
     if (conectado) {
-        // Espera Jobs (JID + contexto) y los ejecuta hasta que se corte la conexión
         uint32_t   jid;
         t_contexto contexto;
         while (esperar_dispatch(&jid, &contexto)) {
@@ -96,7 +120,6 @@ bool config_core_es_valida(t_config* config, char* path_config)
     return true;
 }
 
-// Un log por Core: core_<id>.log
 t_log* iniciar_logger_core(char* identificador, char* log_level_config)
 {
     t_log_level nivel = log_level_from_string(log_level_config);
@@ -118,7 +141,6 @@ t_log* iniciar_logger_core(char* identificador, char* log_level_config)
 
 /* ===== COMUNICACIONES - CONEXIÓN ===== */
 
-// Primero la Placa, para poder hacer el Fetch apenas llegue un Job
 bool iniciar_conexion_modulos(void)
 {
     return conectar_con_placa() && conectar_con_planificador();
@@ -167,7 +189,7 @@ bool conectar_con_planificador(void)
 
 /* ===== COMUNICACIONES - PLACA ===== */
 
-// Pide la instrucción `pc` del Job. NULL si no existe o se cortó la conexión.
+/* INSTRUCCIONES */
 char* pedir_instruccion_a_placa(uint32_t jid, uint32_t pc)
 {
     if (enviar_pedido_instruccion(socket_placa, jid, pc) != 0) {
@@ -188,11 +210,128 @@ char* pedir_instruccion_a_placa(uint32_t jid, uint32_t pc)
         return NULL;
     }
 
-    // ERROR: la Placa no tiene esa instrucción (responde sin payload)
     log_error(logger, "JID: %u - La Placa no devolvió la instrucción del PC %u (op_code %d)", jid, pc, operacion);
     return NULL;
 }
 
+/* MEMORIA DE USUARIO */
+int consultar_placa(t_paquete* paquete, t_buffer** payload_out)
+{
+    if (payload_out != NULL) *payload_out = NULL;
+
+    int resultado_envio = enviar_paquete(paquete, socket_placa);
+    eliminar_paquete(paquete);
+    if (resultado_envio != 0) {
+        marcar_placa_desconectada();
+        return -1;
+    }
+
+    int operacion = recibir_operacion(socket_placa);
+    if (operacion == -1) {
+        marcar_placa_desconectada();
+        return -1;
+    }
+
+    t_buffer* payload = recibir_datos_placa();
+    if (payload_out != NULL) *payload_out = payload; else buffer_destroy(payload);
+    return operacion;
+}
+
+t_buffer* recibir_datos_placa(void)
+{
+    t_buffer* datos = recibir_payload(socket_placa);
+    if (datos == NULL) marcar_placa_desconectada();
+    return datos;
+}
+
+bool obtener_tamanio_pagina(void)
+{
+    if (tam_pagina > 0) return true;
+
+    t_paquete* paquete = crear_paquete((op_code) PLACA_OP_TAM_PAGINA);
+    agregar_uint32_a_paquete(paquete, jid_en_ejecucion);
+
+    t_buffer* datos;
+    int respuesta = consultar_placa(paquete, &datos);
+    if (respuesta != OK) {
+        log_error(logger, "La Placa no informó el tamaño de página");
+        buffer_destroy(datos);
+        return false;
+    }
+
+    if (datos != NULL && datos->size >= sizeof(uint32_t)) tam_pagina = buffer_read_uint32(datos);
+    buffer_destroy(datos);
+
+    log_debug(logger, "Tamaño de página: %u", tam_pagina);
+    return tam_pagina > 0;
+}
+
+int pedir_marco_a_placa(uint32_t jid, uint32_t nro_pagina, uint32_t* marco)
+{
+    t_paquete* paquete = crear_paquete((op_code) PLACA_OP_OBTENER_MARCO);
+    agregar_uint32_a_paquete(paquete, jid);
+    agregar_uint32_a_paquete(paquete, nro_pagina);
+
+    t_buffer* datos;
+    int respuesta = consultar_placa(paquete, &datos);
+    if (respuesta != OK) {
+        buffer_destroy(datos);
+        return respuesta;
+    }
+
+    bool valido = datos != NULL && datos->size >= sizeof(uint32_t);
+    if (valido) *marco = buffer_read_uint32(datos);
+    buffer_destroy(datos);
+    return valido ? OK : ERROR;
+}
+
+bool leer_de_placa(uint32_t jid, t_direccion_fisica* df, void* destino)
+{
+    t_paquete* paquete = crear_paquete((op_code) PLACA_OP_LEER_DATOS);
+    agregar_uint32_a_paquete(paquete, jid);
+    agregar_uint32_a_paquete(paquete, df->direccion);
+    agregar_uint32_a_paquete(paquete, df->tamanio);
+
+    t_buffer* datos;
+    int respuesta = consultar_placa(paquete, &datos);
+    if (respuesta != OK) {
+        buffer_destroy(datos);
+        return false;
+    }
+
+    bool completo = datos != NULL && datos->size == df->tamanio;
+    if (completo) memcpy(destino, datos->stream, df->tamanio);
+    else log_error(logger, "JID: %u - La Placa devolvió una respuesta inesperada al leer", jid);
+    buffer_destroy(datos);
+    return completo;
+}
+
+bool escribir_en_placa(uint32_t jid, t_direccion_fisica* df, void* origen)
+{
+    t_paquete* paquete = crear_paquete((op_code) PLACA_OP_ESCRIBIR_DATOS);
+    agregar_uint32_a_paquete(paquete, jid);
+    agregar_uint32_a_paquete(paquete, df->direccion);
+    agregar_uint32_a_paquete(paquete, df->tamanio);
+    buffer_add(paquete->buffer, origen, df->tamanio);
+
+    t_buffer* datos;
+    int respuesta = consultar_placa(paquete, &datos);
+    buffer_destroy(datos);
+    return respuesta == OK;
+}
+
+bool deslockear_paginas(uint32_t jid)
+{
+    t_paquete* paquete = crear_paquete((op_code) PLACA_OP_DESLOCKEAR);
+    agregar_uint32_a_paquete(paquete, jid);
+
+    t_buffer* datos;
+    int respuesta = consultar_placa(paquete, &datos);
+    buffer_destroy(datos);
+    return respuesta == OK;
+}
+
+/* DESCONEXIÓN */
 void marcar_placa_desconectada(void)
 {
     if (placa_conectada) log_error(logger, "Se perdió la conexión con la Placa");
@@ -201,9 +340,7 @@ void marcar_placa_desconectada(void)
 
 
 /* ===== COMUNICACIONES - PLANIFICADOR ===== */
-// Una sola conexión: por acá llegan DISPATCH, respuestas a syscalls e INTERRUPCION.
 
-// Bloquea hasta recibir un Job. false si se desconectó el Planificador.
 bool esperar_dispatch(uint32_t* jid, t_contexto* contexto)
 {
     while (planificador_conectado) {
@@ -226,7 +363,6 @@ bool esperar_dispatch(uint32_t* jid, t_contexto* contexto)
     return false;
 }
 
-// DEVOLUCION_CONTEXTO: el Job deja el Core
 void devolver_contexto(uint32_t jid, t_contexto* contexto, t_motivo_devolucion motivo)
 {
     if (enviar_devolucion_contexto(socket_planificador, jid, contexto, motivo) != 0) {
@@ -235,7 +371,6 @@ void devolver_contexto(uint32_t jid, t_contexto* contexto, t_motivo_devolucion m
     liberar_job();
 }
 
-// Envía la syscall y espera OK (datos en *respuesta) o ERROR (el Planificador finaliza el Job)
 int solicitar_syscall_no_bloqueante(t_paquete* paquete, t_buffer** respuesta)
 {
     *respuesta = NULL;
@@ -270,7 +405,6 @@ int solicitar_syscall_no_bloqueante(t_paquete* paquete, t_buffer** respuesta)
     return OK;
 }
 
-// El Job deja el Core, no hay respuesta
 void enviar_syscall_bloqueante(t_paquete* paquete)
 {
     if (enviar_paquete(paquete, socket_planificador) != 0) {
@@ -280,7 +414,6 @@ void enviar_syscall_bloqueante(t_paquete* paquete)
     liberar_job();
 }
 
-// Próximo mensaje que no sea INTERRUPCION (las que lleguen se registran)
 int recibir_operacion_no_interrupcion(void)
 {
     while (planificador_conectado) {
@@ -318,7 +451,6 @@ void tomar_job(uint32_t jid)
 {
     hay_job_en_ejecucion = true;
     jid_en_ejecucion = jid;
-    // Las interrupciones anteriores eran de otra ráfaga
     interrupcion_pendiente = false;
 }
 
@@ -331,18 +463,15 @@ void liberar_job(void)
 
 /* ===== INTERRUPCIONES ===== */
 
-// Mira el socket sin bloquear ni consumir el mensaje
 bool hay_mensaje_sin_leer(void)
 {
     op_code operacion;
     ssize_t bytes = recv(socket_planificador, &operacion, sizeof(operacion), MSG_PEEK | MSG_DONTWAIT);
 
-    // 0 = conexión cerrada (lo detecta la próxima lectura); EAGAIN = no llegó nada
     if (bytes >= 0) return true;
     return errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR;
 }
 
-// Solo queda pendiente si es para el Job que ejecuta este Core
 void atender_interrupcion(void)
 {
     uint32_t jid;
@@ -360,12 +489,10 @@ void atender_interrupcion(void)
         log_debug(logger, "Interrupción para el JID %u (motivo %s): se atiende en Check Interrupt",
                   jid, motivo_devolucion_to_string(motivo));
     } else {
-        // Interrupción vieja: el Job ya había dejado el Core
         log_debug(logger, "Se descarta la interrupción del JID %u: no está ejecutando en este Core", jid);
     }
 }
 
-// Lee sin bloquear lo que mandó el Planificador (mientras ejecuta solo puede ser una interrupción)
 bool hay_interrupcion_pendiente(t_motivo_devolucion* motivo)
 {
     while (planificador_conectado && hay_mensaje_sin_leer()) {
@@ -386,7 +513,6 @@ bool hay_interrupcion_pendiente(t_motivo_devolucion* motivo)
 
 /* ===== CICLO DE INSTRUCCION ===== */
 
-// Ejecuta ciclos hasta que el Job deja el Core
 void ejecutar_job(uint32_t jid, t_contexto* contexto)
 {
     t_ejecucion ejecucion = {
@@ -395,12 +521,16 @@ void ejecutar_job(uint32_t jid, t_contexto* contexto)
         .pc_actualizado = false
     };
 
+    marcos_instruccion = list_create();
     while (ciclo_de_instruccion(&ejecucion) == EJECUCION_CONTINUA);
+    list_destroy_and_destroy_elements(marcos_instruccion, free);
 }
 
 t_resultado_ejecucion ciclo_de_instruccion(t_ejecucion* ejecucion)
 {
     ejecucion->pc_actualizado = false;
+    mantener_lockeo = false;
+    list_clean_and_destroy_elements(marcos_instruccion, free);
 
     // FETCH
     char* linea = etapa_fetch(ejecucion);
@@ -414,10 +544,14 @@ t_resultado_ejecucion ciclo_de_instruccion(t_ejecucion* ejecucion)
     t_resultado_ejecucion resultado = etapa_execute(ejecucion, instruccion);
     instruccion_destruir(instruccion);
 
+    // DESLOCKEO
+    if (!list_is_empty(marcos_instruccion) && !mantener_lockeo) deslockear_paginas(ejecucion->jid);
+
+    if (resultado == EJECUCION_PAGE_FAULT) return devolver_por_page_fault(ejecucion);
     if (resultado == EJECUCION_ERROR) return devolver_por_error(ejecucion);
     if (resultado == EJECUCION_FINALIZADA) return EJECUCION_FINALIZADA;
 
-    // PC + 1 (salvo que la instrucción lo haya modificado)
+    // PC + 1
     actualizar_program_counter(ejecucion);
 
     // CHECK INTERRUPT
@@ -432,16 +566,13 @@ char* etapa_fetch(t_ejecucion* ejecucion)
 }
 
 /* DECODE */
-// Si el nombre no existe o no coincide la cantidad de parámetros: INST_DESCONOCIDA
 t_instruccion* etapa_decode(char* linea)
 {
     t_instruccion* instruccion = malloc(sizeof(t_instruccion));
 
-    // Saca espacios y "\r\n"
     char* texto = string_duplicate(linea);
     string_trim(&texto);
 
-    // "SET AX 6" → nombre "SET", parámetros "AX 6"
     char** partes = string_n_split(texto, 2, " ");
     instruccion->nombre = string_duplicate(partes[0] != NULL ? partes[0] : "");
     instruccion->parametros_texto = string_duplicate((partes[0] != NULL && partes[1] != NULL) ? partes[1] : "");
@@ -484,19 +615,12 @@ t_resultado_ejecucion etapa_execute(t_ejecucion* ejecucion, t_instruccion* instr
         log_info(logger, "## JID: %u - Ejecutando: %s", ejecucion->jid, instruccion->nombre);
     }
 
-    if (instruccion->requiere_traduccion) {
-        // Necesita la MMU (checkpoint 3)
-        log_error(logger, "JID: %u - %s requiere la MMU, que todavía no está disponible",
-                  ejecucion->jid, instruccion->nombre);
-        return EJECUCION_ERROR;
-    }
-
     if (instruccion->es_syscall) return ejecutar_syscall(ejecucion, instruccion);
+    if (instruccion->requiere_traduccion) return ejecutar_instruccion_entrenamiento(ejecucion, instruccion);
     return ejecutar_instruccion_basica(ejecucion, instruccion);
 }
 
 /* PROGRAM COUNTER */
-// Suma 1 una sola vez por ciclo, y solo si la instrucción no tocó el PC
 void actualizar_program_counter(t_ejecucion* ejecucion)
 {
     if (ejecucion->pc_actualizado) return;
@@ -519,13 +643,26 @@ t_resultado_ejecucion etapa_check_interrupt(t_ejecucion* ejecucion)
     return EJECUCION_CONTINUA;
 }
 
-// Se devuelve sin avanzar el PC: queda en la instrucción que falló
+/* DEVOLUCIÓN POR ERROR */
 t_resultado_ejecucion devolver_por_error(t_ejecucion* ejecucion)
 {
     log_error(logger, "JID: %u - Se devuelve el Job al Planificador por error en el PC %u",
               ejecucion->jid, ejecucion->contexto.pc);
     if (planificador_conectado) {
         devolver_contexto(ejecucion->jid, &ejecucion->contexto, MOTIVO_ERROR);
+    }
+    return EJECUCION_FINALIZADA;
+}
+
+/* DEVOLUCIÓN POR PAGE FAULT */
+t_resultado_ejecucion devolver_por_page_fault(t_ejecucion* ejecucion)
+{
+    if (planificador_conectado) {
+        t_paquete* paquete = crear_paquete(PAGE_FAULT);
+        agregar_uint32_a_paquete(paquete, ejecucion->jid);
+        agregar_contexto_a_paquete(paquete, &ejecucion->contexto);
+        agregar_uint32_a_paquete(paquete, pagina_faltante);
+        enviar_syscall_bloqueante(paquete);
     }
     return EJECUCION_FINALIZADA;
 }
@@ -588,12 +725,10 @@ t_resultado_ejecucion ejecutar_instruccion_basica(t_ejecucion* ejecucion, t_inst
         case INST_SET:
         case INST_SUM:
         case INST_SUB: {
-            // Primero el valor, por si el destino es el mismo registro (SUM AX AX)
             uint32_t valor = operando_valor(&ejecucion->contexto, parametros[1]);
             uint32_t* destino = registro_destino(ejecucion, parametros[0]);
             if (destino == NULL) return EJECUCION_ERROR;
 
-            // uint32_t: SUB por debajo de 0 da la vuelta
             if (instruccion->codigo == INST_SET)      *destino = valor;
             else if (instruccion->codigo == INST_SUM) *destino += valor;
             else                                      *destino -= valor;
@@ -617,7 +752,6 @@ t_resultado_ejecucion ejecutar_instruccion_basica(t_ejecucion* ejecucion, t_inst
     }
 }
 
-// Si el destino es el PC, al final del ciclo no se le suma 1
 uint32_t* registro_destino(t_ejecucion* ejecucion, char* nombre)
 {
     uint32_t* registro = registro_parametro(ejecucion, nombre);
@@ -628,9 +762,154 @@ uint32_t* registro_destino(t_ejecucion* ejecucion, char* nombre)
 }
 
 
+/* ===== MMU ===== */
+
+t_resultado_ejecucion mmu_traducir(t_ejecucion* ejecucion, uint32_t direccion_logica, uint32_t tamanio, t_list* direcciones)
+{
+    if (!obtener_tamanio_pagina()) return EJECUCION_ERROR;
+
+    while (tamanio > 0) {
+        uint32_t nro_pagina     = direccion_logica / tam_pagina;
+        uint32_t desplazamiento = direccion_logica % tam_pagina;
+        uint32_t en_pagina      = tam_pagina - desplazamiento;
+        if (en_pagina > tamanio) en_pagina = tamanio;
+
+        uint32_t marco;
+        t_resultado_ejecucion resultado = obtener_marco(ejecucion, nro_pagina, &marco);
+        if (resultado != EJECUCION_CONTINUA) return resultado;
+
+        t_direccion_fisica* df = malloc(sizeof(t_direccion_fisica));
+        df->direccion = marco * tam_pagina + desplazamiento;
+        df->tamanio   = en_pagina;
+        list_add(direcciones, df);
+
+        direccion_logica += en_pagina;
+        tamanio          -= en_pagina;
+    }
+    return EJECUCION_CONTINUA;
+}
+
+t_resultado_ejecucion obtener_marco(t_ejecucion* ejecucion, uint32_t nro_pagina, uint32_t* marco)
+{
+    for (int i = 0; i < list_size(marcos_instruccion); i++) {
+        t_marco_obtenido* obtenido = list_get(marcos_instruccion, i);
+        if (obtenido->pagina == nro_pagina) {
+            *marco = obtenido->marco;
+            return EJECUCION_CONTINUA;
+        }
+    }
+
+    int respuesta = pedir_marco_a_placa(ejecucion->jid, nro_pagina, marco);
+    if (respuesta == PLACA_OP_PAGE_FAULT) {
+        log_info(logger, "## JID: %u - Page Fault - Página: %u", ejecucion->jid, nro_pagina);
+        pagina_faltante = nro_pagina;
+        return EJECUCION_PAGE_FAULT;
+    }
+    if (respuesta != OK) {
+        if (respuesta != -1) log_error(logger, "JID: %u - Página inválida: %u", ejecucion->jid, nro_pagina);
+        return EJECUCION_ERROR;
+    }
+
+    t_marco_obtenido* obtenido = malloc(sizeof(t_marco_obtenido));
+    obtenido->pagina = nro_pagina;
+    obtenido->marco  = *marco;
+    list_add(marcos_instruccion, obtenido);
+    return EJECUCION_CONTINUA;
+}
+
+
+/* ===== MEMORIA ===== */
+
+bool leer_memoria(t_ejecucion* ejecucion, t_list* direcciones, void* destino)
+{
+    char* posicion = destino;
+    for (int i = 0; i < list_size(direcciones); i++) {
+        t_direccion_fisica* df = list_get(direcciones, i);
+        log_info(logger, "## JID: %u - Acción: Lectura - Dirección Física: %u - Tamaño: %u",
+                 ejecucion->jid, df->direccion, df->tamanio);
+        if (!leer_de_placa(ejecucion->jid, df, posicion)) return false;
+        posicion += df->tamanio;
+    }
+    return true;
+}
+
+bool escribir_memoria(t_ejecucion* ejecucion, t_list* direcciones, void* origen)
+{
+    char* posicion = origen;
+    for (int i = 0; i < list_size(direcciones); i++) {
+        t_direccion_fisica* df = list_get(direcciones, i);
+        log_info(logger, "## JID: %u - Acción: Escritura - Dirección Física: %u - Tamaño: %u",
+                 ejecucion->jid, df->direccion, df->tamanio);
+        if (!escribir_en_placa(ejecucion->jid, df, posicion)) return false;
+        posicion += df->tamanio;
+    }
+    return true;
+}
+
+
+/* ===== INSTRUCCIONES DE ENTRENAMIENTO ===== */
+
+t_resultado_ejecucion ejecutar_instruccion_entrenamiento(t_ejecucion* ejecucion, t_instruccion* instruccion)
+{
+    uint32_t* registros[3];
+    for (int i = 0; i < 3; i++) {
+        registros[i] = registro_parametro(ejecucion, instruccion->parametros[i]);
+        if (registros[i] == NULL) return EJECUCION_ERROR;
+    }
+
+    uint32_t* acumulador = NULL;
+    if (instruccion->codigo != INST_UPDATE) {
+        acumulador = registro_destino(ejecucion, instruccion->parametros[3]);
+        if (acumulador == NULL) return EJECUCION_ERROR;
+    }
+
+    t_list* direcciones[3] = { list_create(), list_create(), list_create() };
+    t_resultado_ejecucion resultado = EJECUCION_CONTINUA;
+    for (int i = 0; i < 3 && resultado == EJECUCION_CONTINUA; i++) {
+        resultado = mmu_traducir(ejecucion, *registros[i], sizeof(uint32_t), direcciones[i]);
+    }
+
+    if (resultado == EJECUCION_CONTINUA) {
+        resultado = operar_entrenamiento(ejecucion, instruccion->codigo, direcciones, acumulador);
+    }
+
+    for (int i = 0; i < 3; i++) list_destroy_and_destroy_elements(direcciones[i], free);
+    return resultado;
+}
+
+t_resultado_ejecucion operar_entrenamiento(t_ejecucion* ejecucion, t_codigo_instruccion codigo, t_list** direcciones, uint32_t* acumulador)
+{
+    t_contexto* c = &ejecucion->contexto;
+
+    bool ok = leer_memoria(ejecucion, direcciones[0], &c->e1)
+           && leer_memoria(ejecucion, direcciones[1], &c->e2)
+           && (codigo != INST_UPDATE || leer_memoria(ejecucion, direcciones[2], &c->e3));
+    if (!ok) return EJECUCION_ERROR;
+
+    switch (codigo) {
+        case INST_FORWARD:
+            *acumulador += c->e1 * c->e2;
+            c->e3 = *acumulador;
+            ok = escribir_memoria(ejecucion, direcciones[2], &c->e3);
+            break;
+
+        case INST_BACKWARD:
+            *acumulador -= c->e1 * c->e2;
+            c->e3 = *acumulador;
+            ok = escribir_memoria(ejecucion, direcciones[2], &c->e3);
+            break;
+
+        default:
+            c->e2 = (c->e2 + c->e1) / 2;
+            c->e3 = c->e3 - c->e2;
+            ok = escribir_memoria(ejecucion, direcciones[1], &c->e2)
+              && escribir_memoria(ejecucion, direcciones[2], &c->e3);
+    }
+    return ok ? EJECUCION_CONTINUA : EJECUCION_ERROR;
+}
+
+
 /* ===== SYSCALLS ===== */
-// No bloqueantes (INIT_JOB, ALLOC, FREE): esperan respuesta y el Job sigue.
-// Bloqueantes (DELETE_CHECKPOINT, EXIT): devuelven el contexto y el Job deja el Core.
 
 t_resultado_ejecucion ejecutar_syscall(t_ejecucion* ejecucion, t_instruccion* instruccion)
 {
@@ -642,14 +921,18 @@ t_resultado_ejecucion ejecutar_syscall(t_ejecucion* ejecucion, t_instruccion* in
         case INST_FREE:              return syscall_free(ejecucion, parametros);
         case INST_DELETE_CHECKPOINT: return syscall_delete_checkpoint(ejecucion, parametros);
         case INST_EXIT:              return syscall_exit(ejecucion);
+        case INST_LOAD_BATCH:        return syscall_memoria(ejecucion, instruccion, SYSCALL_LOAD_BATCH);
+        case INST_LABEL:             return syscall_memoria(ejecucion, instruccion, SYSCALL_LABEL);
+        case INST_REPORT:            return syscall_memoria(ejecucion, instruccion, SYSCALL_REPORT);
+        case INST_SAVE_CHECKPOINT:   return syscall_memoria(ejecucion, instruccion, SYSCALL_SAVE_CHECKPOINT);
+        case INST_LOAD_CHECKPOINT:   return syscall_memoria(ejecucion, instruccion, SYSCALL_LOAD_CHECKPOINT);
         default:
-            // Las de memoria necesitan la MMU (checkpoint 3)
-            log_error(logger, "JID: %u - La syscall %s todavía no está soportada", ejecucion->jid, instruccion->nombre);
+            log_error(logger, "JID: %u - %s no es una syscall", ejecucion->jid, instruccion->nombre);
             return EJECUCION_ERROR;
     }
 }
 
-// [JID][parámetros...]
+/* ARMADO Y ENVÍO */
 t_paquete* crear_paquete_syscall(op_code syscall, t_ejecucion* ejecucion)
 {
     t_paquete* paquete = crear_paquete(syscall);
@@ -657,7 +940,6 @@ t_paquete* crear_paquete_syscall(op_code syscall, t_ejecucion* ejecucion)
     return paquete;
 }
 
-// [JID][contexto][parámetros...]. Antes avanza el PC para que el Job siga en la próxima instrucción.
 t_paquete* crear_paquete_syscall_bloqueante(op_code syscall, t_ejecucion* ejecucion)
 {
     actualizar_program_counter(ejecucion);
@@ -680,7 +962,7 @@ t_resultado_ejecucion solicitar_syscall(t_ejecucion* ejecucion, t_paquete* paque
     return EJECUCION_FINALIZADA;
 }
 
-/* INIT_JOB (Archivo) */
+/* INIT_JOB */
 t_resultado_ejecucion syscall_init_job(t_ejecucion* ejecucion, char** parametros)
 {
     t_paquete* paquete = crear_paquete_syscall(SYSCALL_INIT_JOB, ejecucion);
@@ -692,7 +974,7 @@ t_resultado_ejecucion syscall_init_job(t_ejecucion* ejecucion, char** parametros
     return resultado;
 }
 
-/* ALLOC (Registro, Tamaño) */
+/* ALLOC */
 t_resultado_ejecucion syscall_alloc(t_ejecucion* ejecucion, char** parametros)
 {
     uint32_t* registro_direccion = registro_parametro(ejecucion, parametros[0]);
@@ -712,14 +994,13 @@ t_resultado_ejecucion syscall_alloc(t_ejecucion* ejecucion, char** parametros)
         return EJECUCION_ERROR;
     }
 
-    // Guarda en el registro la dirección lógica recibida
     *registro_direccion = buffer_read_uint32(respuesta);
     if (registro_direccion == &ejecucion->contexto.pc) ejecucion->pc_actualizado = true;
     buffer_destroy(respuesta);
     return EJECUCION_CONTINUA;
 }
 
-/* FREE (Registro) */
+/* FREE */
 t_resultado_ejecucion syscall_free(t_ejecucion* ejecucion, char** parametros)
 {
     uint32_t* registro_direccion = registro_parametro(ejecucion, parametros[0]);
@@ -734,7 +1015,7 @@ t_resultado_ejecucion syscall_free(t_ejecucion* ejecucion, char** parametros)
     return resultado;
 }
 
-/* DELETE_CHECKPOINT (Nombre) */
+/* DELETE_CHECKPOINT */
 t_resultado_ejecucion syscall_delete_checkpoint(t_ejecucion* ejecucion, char** parametros)
 {
     t_paquete* paquete = crear_paquete_syscall_bloqueante(SYSCALL_DELETE_CHECKPOINT, ejecucion);
@@ -751,10 +1032,36 @@ t_resultado_ejecucion syscall_exit(t_ejecucion* ejecucion)
     return EJECUCION_FINALIZADA;
 }
 
+/* LOAD_BATCH, LABEL, REPORT, SAVE_CHECKPOINT, LOAD_CHECKPOINT */
+t_resultado_ejecucion syscall_memoria(t_ejecucion* ejecucion, t_instruccion* instruccion, op_code syscall)
+{
+    char** parametros = instruccion->parametros;
+    bool lleva_nombre = instruccion->cantidad_parametros == 3;
+
+    uint32_t* registro_direccion = registro_parametro(ejecucion, parametros[lleva_nombre ? 1 : 0]);
+    if (registro_direccion == NULL) return EJECUCION_ERROR;
+    uint32_t tamanio = operando_valor(&ejecucion->contexto, parametros[lleva_nombre ? 2 : 1]);
+
+    t_list* direcciones = list_create();
+    t_resultado_ejecucion resultado = mmu_traducir(ejecucion, *registro_direccion, tamanio, direcciones);
+
+    if (resultado == EJECUCION_CONTINUA) {
+        t_paquete* paquete = crear_paquete_syscall_bloqueante(syscall, ejecucion);
+        if (lleva_nombre) agregar_string_a_paquete(paquete, parametros[0]);
+        agregar_uint32_a_paquete(paquete, tamanio);
+        agregar_direcciones_a_paquete(paquete, direcciones);
+        mantener_lockeo = true;
+        enviar_syscall_bloqueante(paquete);
+        resultado = EJECUCION_FINALIZADA;
+    }
+
+    list_destroy_and_destroy_elements(direcciones, free);
+    return resultado;
+}
+
 
 /* ===== REGISTROS ===== */
 
-// NULL si no existe un registro con ese nombre
 uint32_t* registro_obtener(t_contexto* contexto, char* nombre)
 {
     if (strcmp(nombre, "PC") == 0) return &contexto->pc;
@@ -774,7 +1081,6 @@ uint32_t* registro_obtener(t_contexto* contexto, char* nombre)
     return NULL;
 }
 
-// Como registro_obtener(), pero loguea si no existe
 uint32_t* registro_parametro(t_ejecucion* ejecucion, char* nombre)
 {
     uint32_t* registro = registro_obtener(&ejecucion->contexto, nombre);
@@ -782,7 +1088,6 @@ uint32_t* registro_parametro(t_ejecucion* ejecucion, char* nombre)
     return registro;
 }
 
-// Un número o el contenido de otro registro
 uint32_t operando_valor(t_contexto* contexto, char* operando)
 {
     uint32_t* registro = registro_obtener(contexto, operando);
