@@ -3,6 +3,8 @@
 #include "consola.h"
 
 
+/* Cambios para checkpoint 4, Me gustan las minas bajitas y con el autoestima bajo -><-
+
 /* ===== ATENCIÓN DE CLIENTES ===== */
 
 static void* atender_cliente(void* arg)
