@@ -1,25 +1,9 @@
 #include <utils/utilsCore.h>
 
 
-/* ===== PROTOCOLO DE MEMORIA (CHECKPOINT 3 - PENDIENTE DE PASAR A UTILS) ===== */
-
-static const op_code PAGE_FAULT = (op_code) (DEVOLUCION_CONTEXTO + 1);
-
-enum {
-    PLACA_OP_TAM_PAGINA = PLACA_OP_OBTENER_INSTRUCCION + 1,
-    PLACA_OP_OBTENER_MARCO,
-    PLACA_OP_LEER,
-    PLACA_OP_ESCRIBIR,
-    PLACA_OP_DESLOCKEAR,
-    PLACA_RTA_PAGE_FAULT
-};
+/* ===== DECLARACIONES DE MEMORIA (PENDIENTES DE PASAR A utilsCore.h) ===== */
 
 static const t_resultado_ejecucion EJECUCION_PAGE_FAULT = (t_resultado_ejecucion) (EJECUCION_ERROR + 1);
-
-typedef struct {
-    uint32_t direccion;
-    uint32_t tamanio;
-} t_direccion_fisica;
 
 typedef struct {
     uint32_t pagina;
@@ -27,9 +11,9 @@ typedef struct {
 } t_marco_obtenido;
 
 /* PROTOTIPOS */
-int                   consultar_placa(t_paquete* paquete);
-t_buffer*             recibir_datos_placa(void);
-bool                  obtener_tamanio_pagina(void);
+t_paquete*            crear_pedido_placa(placa_op_code operacion, uint32_t jid);
+int                   consultar_placa(t_paquete* pedido, t_buffer** datos);
+bool                  obtener_tamanio_pagina(uint32_t jid);
 int                   pedir_marco_a_placa(uint32_t jid, uint32_t nro_pagina, uint32_t* marco);
 bool                  leer_de_placa(uint32_t jid, t_direccion_fisica* df, void* destino);
 bool                  escribir_en_placa(uint32_t jid, t_direccion_fisica* df, void* origen);
@@ -42,7 +26,6 @@ bool                  escribir_memoria(t_ejecucion* ejecucion, t_list* direccion
 t_resultado_ejecucion ejecutar_instruccion_entrenamiento(t_ejecucion* ejecucion, t_instruccion* instruccion);
 t_resultado_ejecucion operar_entrenamiento(t_ejecucion* ejecucion, t_codigo_instruccion codigo, t_list** direcciones, uint32_t* acumulador);
 t_resultado_ejecucion syscall_memoria(t_ejecucion* ejecucion, t_instruccion* instruccion, op_code syscall);
-void                  agregar_direcciones_a_paquete(t_paquete* paquete, t_list* direcciones);
 
 
 /* ===== VARIABLES GLOBALES ===== */
@@ -206,64 +189,60 @@ bool conectar_con_planificador(void)
 
 /* ===== COMUNICACIONES - PLACA ===== */
 
-/* INSTRUCCIONES */
-char* pedir_instruccion_a_placa(uint32_t jid, uint32_t pc)
+/* PEDIDOS Y RESPUESTAS */
+t_paquete* crear_pedido_placa(placa_op_code operacion, uint32_t jid)
 {
-    if (enviar_pedido_instruccion(socket_placa, jid, pc) != 0) {
-        marcar_placa_desconectada();
-        return NULL;
-    }
-
-    int operacion = recibir_operacion(socket_placa);
-
-    if (operacion == OK) {
-        char* instruccion = recibir_instruccion(socket_placa);
-        if (instruccion == NULL) marcar_placa_desconectada();
-        return instruccion;
-    }
-
-    if (operacion == -1) {
-        marcar_placa_desconectada();
-        return NULL;
-    }
-
-    log_error(logger, "JID: %u - La Placa no devolvió la instrucción del PC %u (op_code %d)", jid, pc, operacion);
-    return NULL;
+    t_paquete* pedido = crear_paquete((op_code) operacion);
+    agregar_uint32_a_paquete(pedido, jid);
+    return pedido;
 }
 
-/* MEMORIA DE USUARIO */
-int consultar_placa(t_paquete* paquete)
+int consultar_placa(t_paquete* pedido, t_buffer** datos)
 {
-    int resultado_envio = enviar_paquete(paquete, socket_placa);
-    eliminar_paquete(paquete);
-    if (resultado_envio != 0) {
+    int resultado_envio = enviar_paquete(pedido, socket_placa);
+    eliminar_paquete(pedido);
+
+    int respuesta = resultado_envio == 0 ? recibir_operacion(socket_placa) : -1;
+    t_buffer* payload = respuesta != -1 ? recibir_payload(socket_placa) : NULL;
+    if (payload == NULL) {
         marcar_placa_desconectada();
         return -1;
     }
 
-    int operacion = recibir_operacion(socket_placa);
-    if (operacion == -1) marcar_placa_desconectada();
-    return operacion;
+    if (respuesta == OK && datos != NULL) *datos = payload;
+    else buffer_destroy(payload);
+    return respuesta;
 }
 
-t_buffer* recibir_datos_placa(void)
+/* INSTRUCCIONES */
+char* pedir_instruccion_a_placa(uint32_t jid, uint32_t pc)
 {
-    t_buffer* datos = recibir_payload(socket_placa);
-    if (datos == NULL) marcar_placa_desconectada();
-    return datos;
+    t_paquete* pedido = crear_pedido_placa(PLACA_OP_OBTENER_INSTRUCCION, jid);
+    agregar_uint32_a_paquete(pedido, pc);
+
+    t_buffer* datos;
+    int respuesta = consultar_placa(pedido, &datos);
+    if (respuesta != OK) {
+        if (respuesta != -1) log_error(logger, "JID: %u - La Placa no devolvió la instrucción del PC %u (op_code %d)", jid, pc, respuesta);
+        return NULL;
+    }
+
+    char* instruccion = datos->size > sizeof(uint32_t) ? buffer_read_string(datos) : NULL;
+    if (instruccion == NULL) log_error(logger, "JID: %u - La Placa devolvió una instrucción vacía para el PC %u", jid, pc);
+    buffer_destroy(datos);
+    return instruccion;
 }
 
-bool obtener_tamanio_pagina(void)
+/* MEMORIA DE USUARIO */
+bool obtener_tamanio_pagina(uint32_t jid)
 {
     if (tam_pagina > 0) return true;
 
-    if (consultar_placa(crear_paquete((op_code) PLACA_OP_TAM_PAGINA)) != OK) {
+    t_buffer* datos;
+    if (consultar_placa(crear_pedido_placa(PLACA_OP_TAM_PAGINA, jid), &datos) != OK) {
         log_error(logger, "La Placa no informó el tamaño de página");
         return false;
     }
-
-    t_buffer* datos = recibir_datos_placa();
-    if (datos == NULL) return false;
     if (datos->size >= sizeof(uint32_t)) tam_pagina = buffer_read_uint32(datos);
     buffer_destroy(datos);
 
@@ -273,15 +252,13 @@ bool obtener_tamanio_pagina(void)
 
 int pedir_marco_a_placa(uint32_t jid, uint32_t nro_pagina, uint32_t* marco)
 {
-    t_paquete* paquete = crear_paquete((op_code) PLACA_OP_OBTENER_MARCO);
-    agregar_uint32_a_paquete(paquete, jid);
-    agregar_uint32_a_paquete(paquete, nro_pagina);
+    t_paquete* pedido = crear_pedido_placa(PLACA_OP_OBTENER_MARCO, jid);
+    agregar_uint32_a_paquete(pedido, nro_pagina);
 
-    int respuesta = consultar_placa(paquete);
+    t_buffer* datos;
+    int respuesta = consultar_placa(pedido, &datos);
     if (respuesta != OK) return respuesta;
 
-    t_buffer* datos = recibir_datos_placa();
-    if (datos == NULL) return -1;
     bool valido = datos->size >= sizeof(uint32_t);
     if (valido) *marco = buffer_read_uint32(datos);
     buffer_destroy(datos);
@@ -290,36 +267,32 @@ int pedir_marco_a_placa(uint32_t jid, uint32_t nro_pagina, uint32_t* marco)
 
 bool leer_de_placa(uint32_t jid, t_direccion_fisica* df, void* destino)
 {
-    t_paquete* paquete = crear_paquete((op_code) PLACA_OP_LEER);
-    agregar_uint32_a_paquete(paquete, jid);
-    agregar_uint32_a_paquete(paquete, df->direccion);
-    agregar_uint32_a_paquete(paquete, df->tamanio);
-    if (consultar_placa(paquete) != OK) return false;
+    t_paquete* pedido = crear_pedido_placa(PLACA_OP_LEER_DATOS, jid);
+    agregar_uint32_a_paquete(pedido, df->direccion);
+    agregar_uint32_a_paquete(pedido, df->tamanio);
 
-    t_buffer* datos = recibir_datos_placa();
-    if (datos == NULL) return false;
-    bool completo = datos->size == df->tamanio;
-    if (completo) memcpy(destino, datos->stream, df->tamanio);
-    else log_error(logger, "JID: %u - La Placa devolvió %u bytes en vez de %u", jid, datos->size, df->tamanio);
+    t_buffer* datos;
+    if (consultar_placa(pedido, &datos) != OK) return false;
+
+    bool completo = datos->size == sizeof(uint32_t) + df->tamanio
+                 && buffer_read_uint32(datos) == df->tamanio;
+    if (completo) memcpy(destino, (char*) datos->stream + datos->offset, df->tamanio);
+    else log_error(logger, "JID: %u - La Placa no devolvió los %u bytes pedidos", jid, df->tamanio);
     buffer_destroy(datos);
     return completo;
 }
 
 bool escribir_en_placa(uint32_t jid, t_direccion_fisica* df, void* origen)
 {
-    t_paquete* paquete = crear_paquete((op_code) PLACA_OP_ESCRIBIR);
-    agregar_uint32_a_paquete(paquete, jid);
-    agregar_uint32_a_paquete(paquete, df->direccion);
-    agregar_uint32_a_paquete(paquete, df->tamanio);
-    buffer_add(paquete->buffer, origen, df->tamanio);
-    return consultar_placa(paquete) == OK;
+    t_paquete* pedido = crear_pedido_placa(PLACA_OP_ESCRIBIR_DATOS, jid);
+    agregar_uint32_a_paquete(pedido, df->direccion);
+    agregar_a_paquete(pedido, origen, (int) df->tamanio);
+    return consultar_placa(pedido, NULL) == OK;
 }
 
 bool deslockear_paginas(uint32_t jid)
 {
-    t_paquete* paquete = crear_paquete((op_code) PLACA_OP_DESLOCKEAR);
-    agregar_uint32_a_paquete(paquete, jid);
-    return consultar_placa(paquete) == OK;
+    return consultar_placa(crear_pedido_placa(PLACA_OP_DESLOCKEAR, jid), NULL) == OK;
 }
 
 /* DESCONEXIÓN */
@@ -757,7 +730,7 @@ uint32_t* registro_destino(t_ejecucion* ejecucion, char* nombre)
 
 t_resultado_ejecucion mmu_traducir(t_ejecucion* ejecucion, uint32_t direccion_logica, uint32_t tamanio, t_list* direcciones)
 {
-    if (!obtener_tamanio_pagina()) return EJECUCION_ERROR;
+    if (!obtener_tamanio_pagina(ejecucion->jid)) return EJECUCION_ERROR;
 
     while (tamanio > 0) {
         uint32_t nro_pagina     = direccion_logica / tam_pagina;
@@ -791,7 +764,7 @@ t_resultado_ejecucion obtener_marco(t_ejecucion* ejecucion, uint32_t nro_pagina,
     }
 
     int respuesta = pedir_marco_a_placa(ejecucion->jid, nro_pagina, marco);
-    if (respuesta == PLACA_RTA_PAGE_FAULT) {
+    if (respuesta == PLACA_OP_PAGE_FAULT) {
         log_info(logger, "## JID: %u - Page Fault - Página: %u", ejecucion->jid, nro_pagina);
         pagina_faltante = nro_pagina;
         return EJECUCION_PAGE_FAULT;
@@ -939,16 +912,6 @@ t_paquete* crear_paquete_syscall_bloqueante(op_code syscall, t_ejecucion* ejecuc
     agregar_uint32_a_paquete(paquete, ejecucion->jid);
     agregar_contexto_a_paquete(paquete, &ejecucion->contexto);
     return paquete;
-}
-
-void agregar_direcciones_a_paquete(t_paquete* paquete, t_list* direcciones)
-{
-    agregar_uint32_a_paquete(paquete, (uint32_t) list_size(direcciones));
-    for (int i = 0; i < list_size(direcciones); i++) {
-        t_direccion_fisica* df = list_get(direcciones, i);
-        agregar_uint32_a_paquete(paquete, df->direccion);
-        agregar_uint32_a_paquete(paquete, df->tamanio);
-    }
 }
 
 t_resultado_ejecucion solicitar_syscall(t_ejecucion* ejecucion, t_paquete* paquete, t_buffer** respuesta)

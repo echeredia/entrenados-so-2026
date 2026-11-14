@@ -40,6 +40,16 @@ void  contexto_inicializar(t_contexto* contexto);
 void agregar_contexto_a_paquete(t_paquete* paquete, t_contexto* contexto);
 void buffer_read_contexto(t_buffer* buffer, t_contexto* contexto);
 
+/* DIRECCIONES FÍSICAS */
+// Un par por cada página de un rango. Viajan como [cantidad] + [dirección][tamaño] por par
+typedef struct {
+    uint32_t direccion;
+    uint32_t tamanio;
+} t_direccion_fisica;
+
+void    agregar_direcciones_a_paquete(t_paquete* paquete, t_list* direcciones);
+t_list* buffer_read_direcciones(t_buffer* buffer);   // Lista de t_direccion_fisica*
+
 /* MENSAJES */
 // enviar_* arma y envía el paquete. recibir_* se llama después de recibir_operacion().
 // Devuelven 0, o -1 si se cortó la conexión.
@@ -49,6 +59,9 @@ void buffer_read_contexto(t_buffer* buffer, t_contexto* contexto);
 //     SYSCALL_INIT_JOB [JID][archivo]   SYSCALL_ALLOC [JID][tamaño]   SYSCALL_FREE [JID][dirección]
 //   Bloqueantes, sin respuesta (el PC ya apunta a la próxima instrucción):
 //     SYSCALL_DELETE_CHECKPOINT [JID][contexto][nombre]   SYSCALL_EXIT [JID][contexto]
+//   Bloqueantes de memoria, con las páginas lockeadas hasta que el Planificador las deslockee:
+//     SYSCALL_LOAD_BATCH / SAVE_CHECKPOINT / LOAD_CHECKPOINT [JID][contexto][nombre][tamaño][direcciones]
+//     SYSCALL_LABEL / SYSCALL_REPORT                         [JID][contexto][tamaño][direcciones]
 
 // Planificador → Core
 int enviar_dispatch(int socket, uint32_t jid, t_contexto* contexto);
