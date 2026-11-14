@@ -1,20 +1,5 @@
 #include <utils/utils.h>
 
-typedef enum {
-    PLACA_OP_CREAR_JOB = 1000,
-    PLACA_OP_OBTENER_INSTRUCCION,
-    PLACA_OP_ASIGNAR_ESPACIO,
-    PLACA_OP_LIBERAR_ESPACIO,
-    PLACA_OP_OBTENER_MARCO,
-    PLACA_OP_CARGAR_PAGINA,
-    PLACA_OP_LEER_DATOS,
-    PLACA_OP_ESCRIBIR_DATOS,
-    PLACA_OP_DESLOCKEAR,
-    PLACA_OP_FINALIZAR_JOB,
-
-    PLACA_OP_PAGE_FAULT
-} placa_op_code;
-
 typedef struct {
     uint32_t jid;
     char*    nombre_archivo;

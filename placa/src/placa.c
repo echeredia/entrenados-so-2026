@@ -1247,6 +1247,11 @@ static void atender_liberar_espacio(int socket, void* stream, int size)
     placa_enviar_respuesta_vacia(socket, rc == 0 ? OK : ERROR);
 }
 
+static void atender_tam_pagina(int socket)
+{
+    placa_enviar_respuesta_uint32(socket, OK, memoria_tam_pagina());
+}
+
 static void atender_obtener_marco(int socket, void* stream, int size)
 {
     t_req_pagina req = placa_parsear_pagina(stream, size);
@@ -1254,7 +1259,7 @@ static void atender_obtener_marco(int socket, void* stream, int size)
     uint32_t marco = 0;
     switch (memoria_obtener_marco(req.jid, req.nro_pagina, &marco)) {
         case MEMORIA_MARCO_OK:
-            placa_enviar_respuesta_uint32(socket, (op_code) PLACA_OP_OBTENER_MARCO, marco);
+            placa_enviar_respuesta_uint32(socket, OK, marco);
             break;
         case MEMORIA_PAGE_FAULT:
             placa_enviar_respuesta_vacia(socket, (op_code) PLACA_OP_PAGE_FAULT);
@@ -1399,6 +1404,9 @@ static void* atender_cliente(void* arg)
                 break;
             case PLACA_OP_FINALIZAR_JOB:
                 atender_finalizar_job(socket_cliente, stream, size);
+                break;
+            case PLACA_OP_TAM_PAGINA:
+                atender_tam_pagina(socket_cliente);
                 break;
             default:
                 log_warning(logger, "Operación desconocida recibida de %s: %d",
