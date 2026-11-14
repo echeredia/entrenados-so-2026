@@ -74,7 +74,7 @@ static void* controlar_quantum(void* arg)
 static void estimar_proxima_rafaga(t_job* job)
 {
     double rafaga_real = job_ms_en_estado_actual(job);
-    job->estimacion_rafaga = alfa * job->estimacion_rafaga + (1 - alfa) * rafaga_real;
+    job->estimacion_rafaga = alfa * rafaga_real + (1 - alfa) * job->estimacion_rafaga;
 }
 
 static double tasa_de_respuesta(t_job* job)
