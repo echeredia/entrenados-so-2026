@@ -828,17 +828,20 @@ static int desalojar_marco(uint32_t nro_marco)
         return 0;
     }
 
-    if (offload_escribir(pagina->slot_offload, direccion_del_marco(nro_marco)) < 0) {
-        log_error(logger, "JID %u: falló la bajada de la página %u al Offload",
-                  jid_victima, pagina_victima);
-        return -1;
+    // Sólo se escribe en el Offload una víctima modificada: si no, su copia del Offload ya está al día
+    // (o nunca se escribió y se vuelve a cargar en cero)
+    if (marcos[nro_marco].bit_modificado) {
+        if (offload_escribir(pagina->slot_offload, direccion_del_marco(nro_marco)) < 0) {
+            log_error(logger, "JID %u: falló la bajada de la página %u al Offload",
+                      jid_victima, pagina_victima);
+            return -1;
+        }
+        log_info(logger, "## JID: %u - Bajada al Offload - Página: %u", jid_victima, pagina_victima);
+        pagina->respaldada = true;
     }
-
-    log_info(logger, "## JID: %u - Bajada al Offload - Página: %u", jid_victima, pagina_victima);
 
     pagina->residente  = false;
     pagina->marco      = -1;
-    pagina->respaldada = true;
 
     marcar_marco_libre(nro_marco);
     return 0;
@@ -1159,6 +1162,9 @@ static void comando_help(void)
 static void* loop_consola(void* arg)
 {
     (void) arg;
+
+    // readline atrapa SIGINT/SIGTERM y los atiende recién en el próximo Enter: sin esto Ctrl+C no corta la Placa
+    rl_catch_signals = 0;
 
     while (1) {
         char* linea = readline("Placa > ");
