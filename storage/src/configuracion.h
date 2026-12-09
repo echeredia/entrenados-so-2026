@@ -12,6 +12,7 @@ typedef struct {
     int         bloques_directorio;
     int         retardo_acceso_bloque;
     int         retardo_commit;
+    bool        sincronizar_aplicacion;
 } t_config_storage;
 
 t_config_storage* config_storage_cargar(char* path_config);

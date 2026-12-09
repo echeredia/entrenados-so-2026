@@ -11,7 +11,8 @@ typedef enum {
     FS_NO_EXISTE,
     FS_SIN_ESPACIO,
     FS_DIRECTORIO_LLENO,
-    FS_NOMBRE_INVALIDO
+    FS_NOMBRE_INVALIDO,
+    FS_ERROR_JOURNAL
 } t_resultado_fs;
 
 typedef struct {
@@ -35,7 +36,7 @@ void fs_destruir(void);
 /* OPERACIONES */
 t_resultado_fs fs_guardar_checkpoint(char* nombre, void* contenido, uint32_t tamanio);
 t_resultado_fs fs_cargar_checkpoint(char* nombre, uint32_t limite, void** contenido, uint32_t* tamanio);
-t_resultado_fs fs_eliminar_checkpoint(char* nombre);
+t_resultado_fs fs_eliminar_checkpoint(char* nombre, uint32_t* tamanio);
 
 /* CONSULTAS */
 void                  fs_leer_superbloque(t_superbloque* superbloque);

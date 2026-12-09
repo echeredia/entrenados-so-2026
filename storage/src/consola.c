@@ -115,7 +115,8 @@ static void comando_write(char* nombre, char* hexa)
 /* RM <CheckpointName> */
 static void comando_rm(char* nombre)
 {
-    printf("RM %s: %s\n", nombre, fs_resultado_to_string(fs_eliminar_checkpoint(nombre)));
+    uint32_t tamanio;
+    printf("RM %s: %s\n", nombre, fs_resultado_to_string(fs_eliminar_checkpoint(nombre, &tamanio)));
 }
 
 static void mostrar_ayuda(void)
@@ -152,6 +153,8 @@ static void ejecutar_comando(char* linea)
 void* consola_ejecutar(void* arg)
 {
     char* linea;
+    // readline atrapa SIGINT/SIGTERM y los atiende recién en el próximo Enter: sin esto Ctrl+C no corta el Storage
+    rl_catch_signals = 0;
     while ((linea = readline("storage> ")) != NULL) {
         string_trim(&linea);
         if (!string_is_empty(linea)) {
