@@ -210,6 +210,7 @@ char* pedir_instruccion_a_placa(uint32_t jid, uint32_t pc)
         return NULL;
     }
 
+    buffer_destroy(recibir_datos_placa());
     log_error(logger, "JID: %u - La Placa no devolvió la instrucción del PC %u (op_code %d)", jid, pc, operacion);
     return NULL;
 }
@@ -299,8 +300,10 @@ bool leer_de_placa(uint32_t jid, t_direccion_fisica* df, void* destino)
         return false;
     }
 
-    bool completo = datos != NULL && datos->size == df->tamanio;
-    if (completo) memcpy(destino, datos->stream, df->tamanio);
+    bool completo = datos != NULL
+                 && datos->size == sizeof(uint32_t) + df->tamanio
+                 && buffer_read_uint32(datos) == df->tamanio;
+    if (completo) memcpy(destino, (char*) datos->stream + datos->offset, df->tamanio);
     else log_error(logger, "JID: %u - La Placa devolvió una respuesta inesperada al leer", jid);
     buffer_destroy(datos);
     return completo;
