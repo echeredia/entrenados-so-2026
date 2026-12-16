@@ -6,7 +6,7 @@
 #include <errno.h>
 
 // Utils del Core:
-//   1. Contexto y protocolo (también los usan Planificador y Placa) → utilsCore.c
+//   1. Contexto y protocolo (también los usa el Planificador) → utilsCore.c
 //   2. Estructuras del ciclo de instrucción
 //   3. Funciones del Core → core/src/core.c
 

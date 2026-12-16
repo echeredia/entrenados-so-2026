@@ -1,6 +1,14 @@
 #include "utils.h"
+#include <netinet/tcp.h>
 
 t_log* logger = NULL;
+
+
+// Sin esto TCP puede retener ~40 ms los mensajes chicos, como la interrupción por fin de quantum
+static void enviar_sin_demora(int socket)
+{
+    setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, &(int){1}, sizeof(int));
+}
 
 
 // =============================================================================
@@ -67,6 +75,7 @@ int esperar_cliente(int socket_servidor)
         if (logger) log_error(logger, "Error en accept");
         return -1;
     }
+    enviar_sin_demora(socket_cliente);
     return socket_cliente;
 }
 
@@ -107,6 +116,7 @@ int crear_conexion(char* ip, char* puerto)
             continue;
         }
 
+        enviar_sin_demora(socket_cliente);
         break;
     }
 

@@ -37,12 +37,7 @@
 //   * HANDSHAKE*  → identificación que envía todo cliente al conectarse.
 //   * SYSCALL_*   → syscall que el Core eleva al Planificador (no puede
 //                   resolverla localmente).
-//   * REQ_*/RES_* → pedido/respuesta entre Planificador↔Placa y
-//                   Planificador↔Storage. TODO: terminar de definir el
-//                   payload de cada una en docs/PROTOCOLO.md cuando se
-//                   confirme el formato exacto con la cátedra (ver enunciado:
-//                   administración de memoria en Placa, checkpoints en
-//                   Storage).
+//   * PLACA_OP_*  → pedido a la Placa (ver placa_op_code más abajo).
 //
 // =============================================================================
 
@@ -58,8 +53,7 @@ typedef enum {
 
     // -------------------- Syscalls: Core → Planificador --------------------
     // El Core no puede resolver estas por sí mismo; se las eleva al
-    // Planificador y espera respuesta (payload de cada una: TODO, definir en
-    // docs/PROTOCOLO.md a partir del enunciado de cada syscall).
+    // Planificador (payload de cada una en utilsCore.h).
     SYSCALL_INIT_JOB,
     SYSCALL_ALLOC,
     SYSCALL_FREE,
@@ -85,7 +79,7 @@ typedef enum {
     PAGE_FAULT            // Core → Planificador: [JID][contexto][página]. El PC queda en la instrucción que falló
 } op_code;
 
-// Operaciones que atiende la Placa (numeración de placa/src/utils_placa.h).
+// Operaciones que atiende la Placa.
 // Toda respuesta es un paquete: OK con los datos indicados, o ERROR sin payload.
 // [datos] = [tamaño][bytes]
 //   PLACA_OP_CREAR_JOB           [JID][archivo]                  → OK
@@ -189,7 +183,7 @@ int conectar_con_reintentos(char* ip, char* puerto, char* nombre_destino,
 //
 // El handshake es el primer mensaje que un cliente manda al conectarse:
 // identifica de qué módulo se trata. El servidor responde HANDSHAKE_OK (o
-// HANDSHAKE_ERROR si el módulo no era el esperado en ese puerto) y recién
+// HANDSHAKE_ERROR si el mensaje no es un handshake válido) y recién
 // ahí empieza el intercambio normal de operaciones.
 
 /**

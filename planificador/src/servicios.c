@@ -54,6 +54,9 @@ static bool atender_labeler(t_pedido* pedido)
 {
     log_info(logger, "## (%u) - Ingrese %u caracteres:", pedido->job->jid, pedido->tamanio);
 
+    // readline atrapa SIGINT/SIGTERM y los atiende recién en el próximo Enter: sin esto Ctrl+C no corta el Planificador
+    rl_catch_signals = 0;
+
     char* texto = string_new();
     char* linea;
     while (strlen(texto) < pedido->tamanio && (linea = readline("> ")) != NULL) {

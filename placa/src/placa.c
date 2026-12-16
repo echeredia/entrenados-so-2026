@@ -375,6 +375,10 @@ static void jid_a_key(uint32_t jid, char* key_out)
 
 static char* armar_path_instrucciones(char* nombre_archivo_relativo)
 {
+    // Las pruebas del checkpoint 2 pasan el Job inicial con ruta absoluta
+    if (nombre_archivo_relativo[0] == '/') {
+        return string_duplicate(nombre_archivo_relativo);
+    }
     if (string_ends_with(path_instrucciones_base, "/")) {
         return string_from_format("%s%s", path_instrucciones_base, nombre_archivo_relativo);
     }
