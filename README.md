@@ -69,9 +69,9 @@ El Job inicial de ejemplo ejecuta `NOOP` y `EXIT`. Los algoritmos, tamaños, ret
 
 | Módulo | Autores |
 |---|---|
-| Planificador | [JulianRamiroHermida](https://github.com/JulianRamiroHermida), [frantutera](https://github.com/frantutera) |
+| Planificador | [JulianRamiroHermida](https://github.com/JulianRamiroHermida), [frantute](https://github.com/frantute) |
 | Core | [Alexbf10](https://github.com/Alexbf10) |
-| Placa | Sergio Vasquez |
-| Storage | Ezequiel (echeredia) |
+| Placa | [servasquezlizana](https://github.com/servasquezlizana) |
+| Storage | [echeredia](https://github.com/echeredia) |
 
 La biblioteca compartida `utils` y la integración fueron trabajo de todo el grupo. El detalle de cada aporte está en el historial de commits.
